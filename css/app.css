@@ -411,3 +411,16 @@ input.grande { font-size: 20px !important; font-weight: 600; height: 52px !impor
 .sim-campos input::-webkit-calendar-picker-indicator { display: none; }
 .sim-campos input { padding: 0 4px; text-align: center; }
 .sim-campos select { padding: 0 2px; }
+.check-op { display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 10px 14px; border: 1px solid var(--border); border-radius: 14px; background: var(--surface); cursor: pointer; }
+.check-op input { width: 22px; height: 22px; accent-color: var(--btn); flex: none; margin: 0; }
+.check-op > span { display: flex; flex-direction: column; gap: 2px; }
+.check-op b { font-size: 14px; font-weight: 600; color: var(--text); }
+.check-op span span { font-size: 12px; color: var(--muted); font-weight: 400; }
+.check-op:has(input:checked) { border: 2px solid var(--text); background: var(--surface-2); }
+.regua { position: relative; padding-bottom: 30px; margin: 0 4px; }
+.regua .range { display: block; margin: 0; }
+.regua-marcas { position: absolute; left: 10px; right: 10px; top: 36px; height: 26px; pointer-events: none; }
+.regua-marcas span { position: absolute; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.regua-marcas i { width: 1px; height: 6px; background: var(--border-2); display: block; }
+.regua-marcas span.grande i { height: 10px; width: 2px; background: var(--muted-2); }
+.regua-marcas em { font-style: normal; font-size: 11px; font-weight: 600; color: var(--muted); white-space: nowrap; }

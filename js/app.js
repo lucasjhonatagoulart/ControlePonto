@@ -1149,7 +1149,21 @@ async function salvarLancamento(proximo) {
 }
 
 /* ---------- simulação ---------- */
-const SIM = { semana: null, mes: null, quitar: { ate: '', extra: 30 } };
+const SIM = { semana: null, mes: null, quitar: { ate: '', extra: 30 }, manterSaida: false };
+function checkManterSaida() {
+  return `<label class="check-op"><input type="checkbox" data-field="sim-manter" ${SIM.manterSaida ? 'checked' : ''}>
+    <span><b>Não alterar o horário de saída</b><span>Compensar entrando mais cedo</span></span></label>`;
+}
+/** Barra de minutos extras com marcações de tempo. */
+function reguaExtra(valor) {
+  const marcas = [5, 15, 30, 45, 60, 75, 90, 105, 120];
+  const rotulos = { 5: '5min', 30: '30min', 60: '1h', 90: '1h30', 120: '2h' };
+  const pos = (v) => ((v - 5) / 115) * 100;
+  return `<div class="regua">
+      <input type="range" min="5" max="120" step="5" value="${valor}" data-field="sim-q" data-k="extra" class="range" aria-label="Minutos extras por dia">
+      <div class="regua-marcas" aria-hidden="true">${marcas.map((v) => `<span class="${rotulos[v] ? 'grande' : ''}" style="left:${pos(v)}%"><i></i>${rotulos[v] ? `<em>${rotulos[v]}</em>` : ''}</span>`).join('')}</div>
+    </div>`;
+}
 const INTERVALOS = [0, 15, 30, 60, 90, 120];
 const minDia = (d) => (d.on ? Math.max(0, C.toMin(d.s) - C.toMin(d.e) - Number(d.i)) : 0);
 const brlh = (min, vh, fator = 1) => C.brl((min / 60) * vh * fator);
@@ -1234,6 +1248,7 @@ function vistaSimSemana() {
         <span class="display" style="font-weight:600">${C.pad(ws.getDate())}/${C.pad(ws.getMonth() + 1)} – ${C.pad(we.getDate())}/${C.pad(we.getMonth() + 1)}</span>
         <button type="button" class="nav-btn" data-action="sim-sem" data-d="7" aria-label="Próxima semana">${ICON.dir}</button>
       </div>
+      ${checkManterSaida()}
       <div class="presets sim-presets">
         <button type="button" data-action="sim-preset" data-p="padrao">Jornada padrão</button>
         <button type="button" data-action="sim-preset" data-p="30">+30 min/dia</button>
@@ -1348,9 +1363,12 @@ function simQuitarRes() {
   if (!ateDias.length) blocoData = '<p class="msg erro">Escolha uma data com pelo menos um dia útil a partir de hoje.</p>';
   else {
     const extra = Math.ceil(deve / ateDias.length);
-    const viavel = saidaPadrao + extra < 24 * 60 && extra <= 240;
+    const viavel = SIM.manterSaida ? entradaPadrao - extra >= 300 && extra <= 240 : saidaPadrao + extra < 24 * 60 && extra <= 240;
+    const como = SIM.manterSaida
+      ? `Entre às <b class="num">${C.fromMin(entradaPadrao - extra)}</b> em vez de ${C.fromMin(entradaPadrao)} · saída mantida às ${C.fromMin(saidaPadrao)}`
+      : `Saia às <b class="num">${C.fromMin(saidaPadrao + extra)}</b> em vez de ${C.fromMin(saidaPadrao)}`;
     blocoData = `<div class="sim-destaque"><span class="muted">Para zerar até ${C.brDate(ate)} (${diasUteisTxt(ateDias.length)})</span><b class="num">+${C.hm(extra)} por dia</b>
-      <span>${viavel ? `Saia às <b class="num">${C.fromMin(saidaPadrao + extra)}</b> em vez de ${C.fromMin(saidaPadrao)}${entradaPadrao - extra >= 300 ? ` — ou entre às <b class="num">${C.fromMin(entradaPadrao - extra)}</b>` : ''}` : 'Não cabe em um dia de trabalho — escolha uma data mais distante.'}</span></div>
+      <span>${viavel ? como : SIM.manterSaida ? 'Seria preciso entrar antes das 05:00 — escolha uma data mais distante.' : 'Não cabe em um dia de trabalho — escolha uma data mais distante.'}</span></div>
       ${viavel && extra > 120 ? '<p class="msg erro" style="margin:0">Acima de 2h extras por dia — a CLT limita a 2h diárias (art. 59). Escolha uma data mais distante.</p>' : ''}`;
   }
   const ex = Math.max(5, Number(Q.extra) || 30);
@@ -1359,7 +1377,7 @@ function simQuitarRes() {
   return `<div class="sim-linhas" style="margin-bottom:4px"><div><span>Você está devendo</span><b class="num neg">${C.hm(deve)}</b></div></div>
     ${blocoData}
     <div class="sep"></div>
-    <div class="sim-destaque"><span class="muted">Fazendo +${C.curto(ex)} por dia (saída às ${C.fromMin(saidaPadrao + ex)})</span><b class="num">${diasUteisTxt(n)}</b>
+    <div class="sim-destaque"><span class="muted">Fazendo +${C.curto(ex)} por dia (${SIM.manterSaida ? `entrada às ${C.fromMin(Math.max(0, entradaPadrao - ex))}` : `saída às ${C.fromMin(saidaPadrao + ex)}`})</span><b class="num">${diasUteisTxt(n)}</b>
       <span>${alvo ? `Saldo zerado em <b>${C.DIAS[alvo.date.getDay()].toLowerCase()}, ${C.brDate(alvo.data)}</b>` : 'Mais de 8 meses — aumente os minutos extras.'}</span></div>
     <p class="nota" style="margin:0">Banco de horas do mês atual. Combine com o empregador como a compensação será feita.</p>`;
 }
@@ -1369,9 +1387,10 @@ function vistaSimQuitar() {
   return `<div class="cols"><div class="col">
     <section class="card s" style="gap:14px">
       <label class="campo">Quero zerar o saldo até<input type="date" class="num" value="${Q.ate}" min="${hojeStr()}" data-field="sim-q" data-k="ate"></label>
-      <label class="campo">Ou: minutos extras que consigo fazer por dia <b class="num" data-out="sim-q-extra" style="color:var(--text)">${C.curto(Number(Q.extra))}</b>
-        <input type="range" min="5" max="120" step="5" value="${Q.extra}" data-field="sim-q" data-k="extra" class="range">
-      </label>
+      <div class="campo"><span>Ou: minutos extras que consigo fazer por dia <b class="num" data-out="sim-q-extra" style="color:var(--text)">${C.curto(Number(Q.extra))}</b></span>
+        ${reguaExtra(Q.extra)}
+      </div>
+      ${checkManterSaida()}
       <p class="dica" style="color:var(--muted)">Considera só dias úteis (sem feriados, fins de semana e atestados) a partir de hoje.</p>
     </section>
   </div><div class="col">
@@ -1459,7 +1478,7 @@ document.addEventListener('click', async (ev) => {
         if (d.real) return;
         if (el.dataset.p === 'padrao') { d.on = d.esp > 0; d.e = p[0]; d.s = p[3]; d.i = Number(S.cfg.intervalo); }
         else if (el.dataset.p === 'sabado') { if (d.dow === 6) { d.on = true; d.e = '08:00'; d.s = '12:00'; d.i = 0; } }
-        else if (d.on) d.s = C.fromMin(C.toMin(d.s) + Number(el.dataset.p));
+        else if (d.on) { if (SIM.manterSaida) d.e = C.fromMin(Math.max(0, C.toMin(d.e) - Number(el.dataset.p))); else d.s = C.fromMin(C.toMin(d.s) + Number(el.dataset.p)); }
       });
       render(); break;
     }
@@ -1560,6 +1579,7 @@ document.addEventListener('input', (ev) => {
     if (o) o.textContent = C.hm(minDia(d));
     atualizarSimRes();
   }
+  if (f === 'sim-manter') { SIM.manterSaida = ev.target.checked; atualizarSimRes(); }
   if (f === 'sim-m') { SIM.mes[ev.target.dataset.k] = ev.target.value; atualizarSimRes(); }
   if (f === 'sim-q') {
     SIM.quitar[ev.target.dataset.k] = ev.target.value;
