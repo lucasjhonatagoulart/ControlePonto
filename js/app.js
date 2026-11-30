@@ -1148,6 +1148,252 @@ async function salvarLancamento(proximo) {
   location.hash = linkMes(data.slice(0, 7), v);
 }
 
+/* ---------- simulação ---------- */
+const SIM = { semana: null, mes: null, quitar: { ate: '', extra: 30 } };
+const INTERVALOS = [0, 15, 30, 60, 90, 120];
+const minDia = (d) => (d.on ? Math.max(0, C.toMin(d.s) - C.toMin(d.e) - Number(d.i)) : 0);
+const brlh = (min, vh, fator = 1) => C.brl((min / 60) * vh * fator);
+const diasUteisTxt = (n) => `${n} ${n === 1 ? 'dia útil' : 'dias úteis'}`;
+const clsSaldo = (m) => (m < 0 ? 'neg' : m > 0 ? 'pos' : '');
+
+/** Próximos dias úteis que ainda não contam no saldo (hoje incluso se a jornada não terminou). */
+function proximosDiasUteis(limite = 180) {
+  const hoje = C.parseYmd(hojeStr());
+  const mapa = feriadosMapa([hoje.getFullYear(), hoje.getFullYear() + 1]);
+  const nowMs = agora().getTime();
+  const out = [];
+  for (let k = 0; k < limite; k++) {
+    const di = diaInfo(C.addDays(hoje, k), mapa, nowMs);
+    if (di.esp > 0 && !di.conta) out.push(di);
+  }
+  return out;
+}
+
+/* Semana */
+function simSemanaInit(wsStr) {
+  const ws = C.parseYmd(wsStr);
+  const mapa = feriadosMapa([ws.getFullYear(), ws.getFullYear() + 1]);
+  const nowMs = agora().getTime();
+  const p = horariosPadrao();
+  const dias = [];
+  for (let k = 0; k < 7; k++) {
+    const di = diaInfo(C.addDays(ws, k), mapa, nowMs);
+    dias.push({ data: di.data, dow: di.date.getDay(), fer: di.fer[0] ? di.fer[0].nome : '', oc: di.oc, esp: di.esp, real: di.conta, trabReal: di.trab, on: di.esp > 0, e: p[0], s: p[3], i: Number(S.cfg.intervalo) });
+  }
+  SIM.semana = { ws: wsStr, dias };
+}
+function simSemanaCalc() {
+  const W = SIM.semana;
+  let tot = 0, esp = 0, impacto = 0;
+  W.dias.forEach((d) => {
+    const m = d.real ? d.trabReal : minDia(d);
+    tot += m; esp += d.esp;
+    if (!d.real) impacto += m - d.esp;
+  });
+  return { tot, esp, saldo: tot - esp, impacto };
+}
+function simSemanaRes() {
+  const r = simSemanaCalc();
+  const vh = C.valorHora(S.cfg, SIM.semana.ws);
+  const banco = bancoDoMes(agora()).saldo;
+  const futura = SIM.semana.ws > hojeStr() || SIM.semana.dias.some((d) => !d.real);
+  return `<div class="sim-destaque"><span class="muted">Saldo da semana</span><b class="num ${clsSaldo(r.saldo)}">${C.saldo(r.saldo)}</b><span>${C.hm(r.tot)} de ${C.hm(r.esp)} previstas</span></div>
+    <div class="sim-linhas">
+      <div><span>Banco de horas hoje</span><b class="num ${clsSaldo(banco)}">${C.saldo(banco)}</b></div>
+      ${futura ? `<div><span>Banco após esta semana</span><b class="num ${clsSaldo(banco + r.impacto)}">${C.saldo(banco + r.impacto)}</b></div>` : ''}
+      <div><span>Valor das horas da semana</span><b class="num">${brlh(r.tot, vh)}</b></div>
+      ${r.saldo > 0 ? `<div><span>Se o saldo for pago como hora extra (50%)</span><b class="num pos">+ ${brlh(r.saldo, vh, 1.5)}</b></div>` : ''}
+      ${r.saldo < 0 ? `<div><span>Horas que faltariam × valor hora</span><b class="num neg">− ${brlh(-r.saldo, vh)}</b></div>` : ''}
+    </div>`;
+}
+function simSemanaLinha(d, i) {
+  const data = C.parseYmd(d.data);
+  const dia = `<div class="dia"><span class="w">${C.DIAS_CURTO[d.dow]}</span><span class="n num">${C.pad(data.getDate())}</span></div>`;
+  if (d.real) return `<li class="sim-dia real">${dia}<div class="info"><span class="h">Registrado</span><span class="s">Dia que já passou — usa os horários reais</span></div><span class="tot num">${C.hm(d.trabReal)}</span></li>`;
+  const tog = `<button type="button" class="sim-tog" role="switch" aria-checked="${d.on}" data-action="sim-tog" data-i="${i}" aria-label="Trabalhar em ${C.DIAS[d.dow]}"><span class="trk"><span class="knb"></span></span></button>`;
+  if (!d.on) return `<li class="sim-dia off">${dia}<div class="info"><span class="h">${d.fer ? esc(d.fer) : d.oc ? ROT_OC[d.oc] : d.esp ? 'Folga / falta' : 'Descanso'}</span><span class="s">${d.esp ? 'Conta como dívida: −' + C.hm(d.esp) : 'Toque para simular trabalho neste dia'}</span></div>${tog}</li>`;
+  const ivs = INTERVALOS.map((v) => `<option value="${v}" ${Number(d.i) === v ? 'selected' : ''}>${v ? C.curto(v) : 'sem'}</option>`).join('');
+  return `<li class="sim-dia">${dia}<div class="sim-campos">
+      <label><span>Entrada</span><input type="time" class="num" value="${d.e}" data-field="sim-d" data-i="${i}" data-k="e"></label>
+      <label><span>Saída</span><input type="time" class="num" value="${d.s}" data-field="sim-d" data-i="${i}" data-k="s"></label>
+      <label><span>Intervalo</span><select data-field="sim-d" data-i="${i}" data-k="i">${ivs}</select></label>
+    </div><div class="sim-dir"><b class="num" data-out="simrow-${i}">${C.hm(minDia(d))}</b>${tog}</div></li>`;
+}
+function vistaSimSemana() {
+  if (!SIM.semana) {
+    const hoje = C.parseYmd(hojeStr());
+    const ws = C.inicioSemana(hoje.getDay() === 6 || hoje.getDay() === 0 ? C.addDays(hoje, 2) : hoje);
+    simSemanaInit(C.ymd(ws));
+  }
+  const W = SIM.semana;
+  const ws = C.parseYmd(W.ws), we = C.addDays(ws, 6);
+  return `<div class="cols"><div class="col">
+    <section class="card s" style="gap:12px">
+      <div class="cal-head">
+        <button type="button" class="nav-btn" data-action="sim-sem" data-d="-7" aria-label="Semana anterior">${ICON.esq}</button>
+        <span class="display" style="font-weight:600">${C.pad(ws.getDate())}/${C.pad(ws.getMonth() + 1)} – ${C.pad(we.getDate())}/${C.pad(we.getMonth() + 1)}</span>
+        <button type="button" class="nav-btn" data-action="sim-sem" data-d="7" aria-label="Próxima semana">${ICON.dir}</button>
+      </div>
+      <div class="presets sim-presets">
+        <button type="button" data-action="sim-preset" data-p="padrao">Jornada padrão</button>
+        <button type="button" data-action="sim-preset" data-p="30">+30 min/dia</button>
+        <button type="button" data-action="sim-preset" data-p="60">+1h/dia</button>
+        <button type="button" data-action="sim-preset" data-p="sabado">+ Sábado 4h</button>
+      </div>
+      <ul class="sim-lista">${W.dias.map(simSemanaLinha).join('')}</ul>
+    </section>
+  </div><div class="col">
+    <section class="card s sim-res" data-out="sim-res" aria-live="polite">${simSemanaRes()}</section>
+    <p class="nota" style="margin:8px 4px 0">Simulação não grava nada. Valores em R$ são estimativas pelo valor hora (${C.brl(C.valorHora(S.cfg, W.ws))}).</p>
+  </div></div>`;
+}
+
+/* Mês */
+function simMesCalc() {
+  const M = SIM.mes;
+  const r = resumoMes(M.m);
+  const hoje = hojeStr();
+  const restantes = r.dias.filter((di) => !di.conta && di.esp > 0 && di.data >= hoje);
+  const n = restantes.length;
+  const espRest = restantes.reduce((a, d) => a + d.esp, 0);
+  const faltas = Math.min(Math.max(0, Number(M.faltas) || 0), n);
+  const horasDia = /^\d{2}:\d{2}$/.test(M.horasDia) ? C.toMin(M.horasDia) : C.cargaDiaria(S.cfg);
+  const extras = /^\d{1,3}:\d{2}$/.test(M.extras || '') ? C.toMin(M.extras) : 0;
+  const trabRest = (n - faltas) * horasDia + extras;
+  const trabTotal = r.trab + trabRest, espTotal = r.esp + espRest;
+  const [a, m] = M.m.split('-').map(Number);
+  const ultimo = `${M.m}-${C.pad(new Date(a, m, 0).getDate())}`;
+  const sal = C.salarioVigente(S.cfg, ultimo);
+  const vh = sal / C.divisor(S.cfg);
+  return { r, n, faltas, horasDia, extras, trabRest, trabTotal, espTotal, saldoFim: trabTotal - espTotal, sal, vh };
+}
+function simMesRes() {
+  const c = simMesCalc();
+  const M = SIM.mes;
+  const pj = S.cfg.regime === 'pj';
+  let remun, linhaAjuste = '';
+  if (pj) {
+    remun = (c.trabTotal / 60) * c.vh;
+    linhaAjuste = `<div><span>Horas no mês × valor hora</span><b class="num">${C.hm(c.trabTotal)} × ${C.brl(c.vh)}</b></div>`;
+  } else if (c.saldoFim < 0) {
+    const desc = (-c.saldoFim / 60) * c.vh;
+    remun = c.sal - desc;
+    linhaAjuste = `<div><span>Desconto das horas devidas</span><b class="num neg">− ${C.brl(desc)}</b></div>`;
+  } else {
+    const fator = M.trat === 'extra100' ? 2 : M.trat === 'extra50' ? 1.5 : 0;
+    const adic = (c.saldoFim / 60) * c.vh * fator;
+    remun = c.sal + adic;
+    linhaAjuste = fator ? `<div><span>Horas extras (${M.trat === 'extra100' ? '100%' : '50%'})</span><b class="num pos">+ ${C.brl(adic)}</b></div>` : c.saldoFim > 0 ? `<div><span>Saldo positivo</span><b class="num pos">fica no banco de horas</b></div>` : '';
+  }
+  const pct = c.espTotal ? Math.min(100, Math.round((c.trabTotal / c.espTotal) * 100)) : 0;
+  return `<div class="sim-destaque"><span class="muted">Saldo projetado no fim do mês</span><b class="num ${clsSaldo(c.saldoFim)}">${C.saldo(c.saldoFim)}</b><span>${C.hm(c.trabTotal)} de ${C.hm(c.espTotal)} previstas</span></div>
+    <div class="barra grossa"><div style="width:${pct}%"></div></div>
+    <div class="sim-linhas">
+      <div><span>Saldo até agora</span><b class="num ${clsSaldo(c.r.saldo)}">${C.saldo(c.r.saldo)}</b></div>
+      <div><span>Dias úteis restantes</span><b class="num">${c.n}${c.faltas ? ` (${c.faltas} falta${c.faltas > 1 ? 's' : ''})` : ''}</b></div>
+      <div><span>Horas planejadas restantes</span><b class="num">${C.hm(c.trabRest)}</b></div>
+      <div class="sep"></div>
+      ${pj ? '' : `<div><span>${S.cfg.regime === 'est30' ? 'Bolsa' : 'Salário'} do mês</span><b class="num">${C.brl(c.sal)}</b></div>`}
+      ${linhaAjuste}
+      <div class="total"><span>${pj ? 'Valor estimado a receber' : 'Remuneração estimada'}</span><b class="num">${C.brl(remun)}</b></div>
+    </div>`;
+}
+function vistaSimMes() {
+  const hoje = hojeStr();
+  if (!SIM.mes) SIM.mes = { m: hoje.slice(0, 7), horasDia: C.hm(C.cargaDiaria(S.cfg)), faltas: 0, extras: '00:00', trat: 'banco' };
+  const M = SIM.mes;
+  const [a, m] = M.m.split('-').map(Number);
+  const c = simMesCalc();
+  const trat = [['banco', 'Banco de horas'], ['extra50', 'Hora extra 50%'], ['extra100', 'Hora extra 100%']]
+    .map(([id, t]) => `<button type="button" class="chip" role="radio" aria-checked="${M.trat === id}" data-action="sim-trat" data-t="${id}">${t}</button>`).join('');
+  return `<div class="cols"><div class="col">
+    <section class="card s" style="gap:14px">
+      <div class="cal-head">
+        <button type="button" class="nav-btn" data-action="sim-mes" data-d="-1" aria-label="Mês anterior">${ICON.esq}</button>
+        <span class="display" style="font-weight:600;text-transform:capitalize">${C.MESES[m - 1]} ${a}</span>
+        <button type="button" class="nav-btn" data-action="sim-mes" data-d="1" aria-label="Próximo mês">${ICON.dir}</button>
+      </div>
+      ${c.n ? `<p class="dica" style="color:var(--muted)">Os dias que já passaram usam os registros reais. Ajuste o plano para ${c.n === 1 ? 'o dia útil que falta' : `os ${c.n} dias úteis que faltam`}:</p>
+      <div class="duas">
+        <label class="campo">Horas por dia<input type="time" class="num" value="${esc(M.horasDia)}" data-field="sim-m" data-k="horasDia"></label>
+        <label class="campo">Faltas previstas<input type="number" min="0" max="${c.n}" inputmode="numeric" value="${M.faltas}" data-field="sim-m" data-k="faltas"></label>
+      </div>
+      <label class="campo">Horas extras avulsas no mês (ex.: sábados)<input type="text" inputmode="numeric" placeholder="00:00" value="${esc(M.extras)}" data-field="sim-m" data-k="extras" class="num"></label>
+      <div class="presets"><button type="button" data-action="sim-mes-h" data-v="0">Jornada padrão</button><button type="button" data-action="sim-mes-h" data-v="30">+30 min</button><button type="button" data-action="sim-mes-h" data-v="60">+1h</button></div>`
+    : `<p class="dica" style="color:var(--muted)">${M.m < hoje.slice(0, 7) ? 'Mês encerrado — o resultado usa só os registros reais.' : 'Sem dias úteis restantes neste mês.'}</p>`}
+      ${S.cfg.regime === 'pj' ? '' : `<fieldset><legend>Saldo positivo no fim do mês</legend><div class="chips" role="radiogroup" style="grid-template-columns:repeat(3,minmax(0,1fr))">${trat}</div></fieldset>`}
+    </section>
+  </div><div class="col">
+    <section class="card s sim-res" data-out="sim-res" aria-live="polite">${simMesRes()}</section>
+    <p class="nota" style="margin:8px 4px 0">Estimativa pelo valor hora (${C.brl(c.vh)}); não inclui encargos, descontos legais nem DSR. Não substitui a folha de pagamento.</p>
+  </div></div>`;
+}
+
+/* Quitar saldo */
+function simQuitarRes() {
+  const Q = SIM.quitar;
+  const banco = bancoDoMes(agora()).saldo;
+  const dias = proximosDiasUteis(240);
+  const saidaPadrao = C.toMin(C.saidaPrevista(S.cfg));
+  const entradaPadrao = C.toMin(S.cfg.entrada);
+  if (banco >= 0) {
+    const folgas = Math.floor(banco / C.cargaDiaria(S.cfg));
+    return `<div class="sim-destaque"><span class="muted">Banco de horas</span><b class="num ${clsSaldo(banco)}">${C.saldo(banco)}</b><span>Você não está devendo horas.</span></div>
+      <div class="sim-linhas"><div><span>Folgas inteiras que o saldo cobre</span><b class="num">${folgas} dia${folgas === 1 ? '' : 's'}</b></div></div>`;
+  }
+  const deve = -banco;
+  const ate = Q.ate || hojeStr();
+  const ateDias = dias.filter((d) => d.data <= ate);
+  let blocoData;
+  if (!ateDias.length) blocoData = '<p class="msg erro">Escolha uma data com pelo menos um dia útil a partir de hoje.</p>';
+  else {
+    const extra = Math.ceil(deve / ateDias.length);
+    const viavel = saidaPadrao + extra < 24 * 60 && extra <= 240;
+    blocoData = `<div class="sim-destaque"><span class="muted">Para zerar até ${C.brDate(ate)} (${diasUteisTxt(ateDias.length)})</span><b class="num">+${C.hm(extra)} por dia</b>
+      <span>${viavel ? `Saia às <b class="num">${C.fromMin(saidaPadrao + extra)}</b> em vez de ${C.fromMin(saidaPadrao)}${entradaPadrao - extra >= 300 ? ` — ou entre às <b class="num">${C.fromMin(entradaPadrao - extra)}</b>` : ''}` : 'Não cabe em um dia de trabalho — escolha uma data mais distante.'}</span></div>
+      ${viavel && extra > 120 ? '<p class="msg erro" style="margin:0">Acima de 2h extras por dia — a CLT limita a 2h diárias (art. 59). Escolha uma data mais distante.</p>' : ''}`;
+  }
+  const ex = Math.max(5, Number(Q.extra) || 30);
+  const n = Math.ceil(deve / ex);
+  const alvo = dias[n - 1];
+  return `<div class="sim-linhas" style="margin-bottom:4px"><div><span>Você está devendo</span><b class="num neg">${C.hm(deve)}</b></div></div>
+    ${blocoData}
+    <div class="sep"></div>
+    <div class="sim-destaque"><span class="muted">Fazendo +${C.curto(ex)} por dia (saída às ${C.fromMin(saidaPadrao + ex)})</span><b class="num">${diasUteisTxt(n)}</b>
+      <span>${alvo ? `Saldo zerado em <b>${C.DIAS[alvo.date.getDay()].toLowerCase()}, ${C.brDate(alvo.data)}</b>` : 'Mais de 8 meses — aumente os minutos extras.'}</span></div>
+    <p class="nota" style="margin:0">Banco de horas do mês atual. Combine com o empregador como a compensação será feita.</p>`;
+}
+function vistaSimQuitar() {
+  const Q = SIM.quitar;
+  if (!Q.ate) { const h = C.parseYmd(hojeStr()); Q.ate = C.ymd(new Date(h.getFullYear(), h.getMonth() + 1, 0)); }
+  return `<div class="cols"><div class="col">
+    <section class="card s" style="gap:14px">
+      <label class="campo">Quero zerar o saldo até<input type="date" class="num" value="${Q.ate}" min="${hojeStr()}" data-field="sim-q" data-k="ate"></label>
+      <label class="campo">Ou: minutos extras que consigo fazer por dia <b class="num" data-out="sim-q-extra" style="color:var(--text)">${C.curto(Number(Q.extra))}</b>
+        <input type="range" min="5" max="120" step="5" value="${Q.extra}" data-field="sim-q" data-k="extra" class="range">
+      </label>
+      <p class="dica" style="color:var(--muted)">Considera só dias úteis (sem feriados, fins de semana e atestados) a partir de hoje.</p>
+    </section>
+  </div><div class="col">
+    <section class="card s sim-res" data-out="sim-res" aria-live="polite">${simQuitarRes()}</section>
+  </div></div>`;
+}
+
+function telaSimular() {
+  const t = ['semana', 'mes', 'quitar'].includes(S.q.t) ? S.q.t : 'semana';
+  const tab = (id, txt) => `<a role="tab" aria-selected="${t === id}" href="#/simular?t=${id}">${txt}</a>`;
+  return `
+  <header class="top"><div class="titulo"><span class="sub">Teste cenários sem alterar seus registros</span><h1>Simulação</h1></div></header>
+  <nav class="vistas" role="tablist" aria-label="Tipo de simulação" style="margin-top:8px">${tab('semana', 'Semana')}${tab('mes', 'Mês')}${tab('quitar', 'Quitar saldo')}</nav>
+  <div class="mes-corpo">${t === 'mes' ? vistaSimMes() : t === 'quitar' ? vistaSimQuitar() : vistaSimSemana()}</div>`;
+}
+function atualizarSimRes() {
+  const out = document.querySelector('[data-out="sim-res"]');
+  if (!out) return;
+  const t = S.q.t || 'semana';
+  out.innerHTML = t === 'mes' ? simMesRes() : t === 'quitar' ? simQuitarRes() : simSemanaRes();
+}
+
 /* ---------- roteamento e render ---------- */
 function lerRota() {
   let h = location.hash.replace(/^#/, '') || '/';
@@ -1164,6 +1410,7 @@ function render() {
   if (S.rota === '/calendario') { html = telaCalendario(); aba = 'calendario'; }
   else if (S.rota === '/mes') { html = telaMes(); aba = 'mes'; }
   else if (S.rota === '/lancar') { html = telaMes() + folhaLancar(); aba = 'mes'; }
+  else if (S.rota === '/simular') { html = telaSimular(); aba = 'simular'; }
   else if (S.rota === '/feriado') { html = telaCalendario() + folhaFeriado(); aba = 'calendario'; }
   else if (S.rota === '/cadastro') { html = telaCadastro(); aba = 'cadastro'; }
   else html = telaInicio();
@@ -1204,6 +1451,21 @@ document.addEventListener('click', async (ev) => {
     case 'alternar-tema': definirTema(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'); break;
     case 'tema': definirTema(el.dataset.v); break;
     case 'atualizar-app': if (S.swEspera) { atualizando = true; S.swEspera.postMessage('skipWaiting'); } break;
+    case 'sim-sem': simSemanaInit(C.ymd(C.addDays(C.parseYmd(SIM.semana.ws), Number(el.dataset.d)))); render(); break;
+    case 'sim-tog': { const d = SIM.semana.dias[+el.dataset.i]; d.on = !d.on; if (d.on && !d.esp && d.dow === 6) { d.e = '08:00'; d.s = '12:00'; d.i = 0; } render(); break; }
+    case 'sim-preset': {
+      const p = horariosPadrao();
+      SIM.semana.dias.forEach((d) => {
+        if (d.real) return;
+        if (el.dataset.p === 'padrao') { d.on = d.esp > 0; d.e = p[0]; d.s = p[3]; d.i = Number(S.cfg.intervalo); }
+        else if (el.dataset.p === 'sabado') { if (d.dow === 6) { d.on = true; d.e = '08:00'; d.s = '12:00'; d.i = 0; } }
+        else if (d.on) d.s = C.fromMin(C.toMin(d.s) + Number(el.dataset.p));
+      });
+      render(); break;
+    }
+    case 'sim-mes': { const [a, m] = SIM.mes.m.split('-').map(Number); SIM.mes.m = mesStrDe(new Date(a, m - 1 + Number(el.dataset.d), 1)); render(); break; }
+    case 'sim-mes-h': SIM.mes.horasDia = C.hm(C.cargaDiaria(S.cfg) + Number(el.dataset.v)); render(); break;
+    case 'sim-trat': SIM.mes.trat = el.dataset.t; render(); break;
     case 'sem-toggle': S.semAberta = S.semAberta === el.dataset.w ? '__nenhuma' : el.dataset.w; render(); break;
     case 'mes-dia': S.mesSel = el.dataset.dia; render(); break;
     case 'preencher': {
@@ -1290,6 +1552,21 @@ document.addEventListener('input', (ev) => {
   if (!f) return;
   if (f === 'valor') { S.form.valor = ev.target.value; document.querySelector('[data-out="previa"]').innerHTML = previaReajuste(); }
   if (f === 'vigencia') S.form.vigencia = ev.target.value;
+  if (f === 'sim-d') {
+    const d = SIM.semana.dias[+ev.target.dataset.i];
+    const k = ev.target.dataset.k;
+    if (k === 'i') d.i = Number(ev.target.value); else if (/^\d{2}:\d{2}$/.test(ev.target.value)) d[k] = ev.target.value;
+    const o = document.querySelector(`[data-out="simrow-${ev.target.dataset.i}"]`);
+    if (o) o.textContent = C.hm(minDia(d));
+    atualizarSimRes();
+  }
+  if (f === 'sim-m') { SIM.mes[ev.target.dataset.k] = ev.target.value; atualizarSimRes(); }
+  if (f === 'sim-q') {
+    SIM.quitar[ev.target.dataset.k] = ev.target.value;
+    const o = document.querySelector('[data-out="sim-q-extra"]');
+    if (o && ev.target.dataset.k === 'extra') o.textContent = C.curto(Number(ev.target.value));
+    atualizarSimRes();
+  }
   if (f === 'lh') {
     S.form.h[+ev.target.dataset.i] = ev.target.value;
     const out = document.querySelector('[data-out="lanc-total"]');

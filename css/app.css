@@ -374,3 +374,40 @@ input.grande { font-size: 20px !important; font-weight: 600; height: 52px !impor
   .folha .alca { display: none; }
   #toast { bottom: 24px; }
 }
+
+/* ---------- Simulação ---------- */
+.tabbar .in { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.tabbar a { font-size: 11px; }
+.sim-presets { flex-wrap: wrap; }
+.sim-presets button { flex: 1 1 40%; }
+.sim-lista { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.sim-dia { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-top: 1px solid var(--divider); }
+.sim-dia .dia { width: 36px; }
+.sim-dia.real, .sim-dia.off { color: var(--muted); }
+.sim-dia.off .h, .sim-dia.real .h { color: var(--text-2); }
+.sim-campos { flex: 1; display: grid; grid-template-columns: 1fr 1fr 0.9fr; gap: 6px; min-width: 0; }
+.sim-campos label { display: flex; flex-direction: column; gap: 2px; font-size: 10px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .03em; min-width: 0; }
+.sim-campos input, .sim-campos select { height: 40px; min-height: 40px; border-radius: 10px; border: 1px solid var(--border-2); background: var(--surface); color: var(--text); padding: 0 6px; font-size: 14px; font-weight: 600; width: 100%; min-width: 0; text-transform: none; letter-spacing: 0; }
+.sim-dir { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; flex: none; }
+.sim-tog { border: 0; background: none; padding: 0; cursor: pointer; min-height: 32px; display: flex; align-items: center; }
+.sim-tog .trk { width: 40px; height: 24px; border-radius: 12px; padding: 3px; display: flex; background: var(--border-2); }
+.sim-tog[aria-checked="true"] .trk { background: var(--btn); justify-content: flex-end; }
+.sim-tog .knb { width: 18px; height: 18px; border-radius: 9px; background: var(--surface); }
+.sim-res { gap: 14px; }
+.sim-destaque { display: flex; flex-direction: column; gap: 2px; }
+.sim-destaque .muted { font-size: 13px; }
+.sim-destaque > b { font-size: 34px; font-weight: 600; line-height: 1.15; }
+.sim-destaque > span:last-child { font-size: 13px; color: var(--text-2); }
+.sim-linhas { display: flex; flex-direction: column; gap: 10px; font-size: 14px; }
+.sim-linhas > div { display: flex; justify-content: space-between; gap: 12px; }
+.sim-linhas > div > span { color: var(--text-2); }
+.sim-linhas .total { border-top: 2px solid var(--text); padding-top: 10px; font-size: 16px; }
+.sep { height: 1px; background: var(--divider); }
+.range { width: 100%; height: 44px; accent-color: var(--btn); }
+@media (min-width: 960px) {
+  .tabbar a { font-size: 14px; }
+  .sim-campos { grid-template-columns: repeat(3, minmax(0, 120px)); }
+}
+.sim-campos input::-webkit-calendar-picker-indicator { display: none; }
+.sim-campos input { padding: 0 4px; text-align: center; }
+.sim-campos select { padding: 0 2px; }
