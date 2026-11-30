@@ -26,7 +26,7 @@ const S = {
   editarConexao: false
 };
 const $view = document.getElementById('view');
-const APP_VERSAO = '1.3.2'; // manter igual ao VERSION do sw.js
+const APP_VERSAO = '1.3.3'; // manter igual ao VERSION do sw.js
 
 /* ---------- utilidades ---------- */
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -1435,6 +1435,7 @@ function render() {
   else if (S.rota === '/feriado') { html = telaCalendario() + folhaFeriado(); aba = 'calendario'; }
   else if (S.rota === '/cadastro') { html = telaCadastro(); aba = 'cadastro'; }
   else html = telaInicio();
+  if (aba !== 'inicio') html = faixaAtualizacao() + html;
   $view.innerHTML = html;
   document.querySelectorAll('.tabbar a').forEach((a) => {
     if (a.dataset.tab === aba) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
