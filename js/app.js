@@ -26,6 +26,7 @@ const S = {
   editarConexao: false
 };
 const $view = document.getElementById('view');
+const APP_VERSAO = '1.3.2'; // manter igual ao VERSION do sw.js
 
 /* ---------- utilidades ---------- */
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -654,6 +655,7 @@ function telaCadastro() {
     <h2 id="s7" class="sec-title">7 · Dados</h2>
     <button type="button" class="btn sec peq" data-action="exportar">Exportar backup (JSON)</button>
     <p class="dica" style="color:var(--muted)">${S.registros.filter((r) => !r.removido).length} registros e ${S.feriados.filter((f) => !f.removido).length} feriados salvos neste aparelho.</p>
+    <p class="dica" style="color:var(--muted)">Versão do app: <b class="num">${APP_VERSAO}</b></p>
   </section>
   </div>
   <div style="height:16px"></div>`;

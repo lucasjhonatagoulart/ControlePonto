@@ -1,6 +1,6 @@
 // Service worker: guarda o app no aparelho para abrir sem internet.
 // Ao publicar uma nova versão, aumente VERSION para os aparelhos baixarem a atualização.
-const VERSION = 'ponto-v1.3.1';
+const VERSION = 'ponto-v1.3.2';
 const SHELL = [
   './',
   './index.html',
@@ -21,7 +21,8 @@ const SHELL = [
 const FONTS = 'ponto-fonts';
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(VERSION).then((c) => c.addAll(SHELL)));
+  // cache: 'reload' ignora o cache HTTP do navegador: garante que a versão nova baixe os arquivos novos.
+  e.waitUntil(caches.open(VERSION).then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: 'reload' })))));
 });
 
 self.addEventListener('activate', (e) => {
