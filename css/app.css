@@ -424,3 +424,6 @@ input.grande { font-size: 20px !important; font-weight: 600; height: 52px !impor
 .regua-marcas i { width: 1px; height: 6px; background: var(--border-2); display: block; }
 .regua-marcas span.grande i { height: 10px; width: 2px; background: var(--muted-2); }
 .regua-marcas em { font-style: normal; font-size: 11px; font-weight: 600; color: var(--muted); white-space: nowrap; }
+.transp { display: flex; flex-direction: column; gap: 10px; }
+.transp .check-op span span b { font-weight: 700; }
+.transp-ajuste { display: flex; align-items: flex-end; gap: 8px; flex-wrap: wrap; }

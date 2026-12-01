@@ -26,7 +26,7 @@ const S = {
   editarConexao: false
 };
 const $view = document.getElementById('view');
-const APP_VERSAO = '1.3.3'; // manter igual ao VERSION do sw.js
+const APP_VERSAO = '1.4.0'; // manter igual ao VERSION do sw.js
 
 /* ---------- utilidades ---------- */
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -789,10 +789,57 @@ function resumoPeriodo(ini, fim, mapa) {
   return { trab, esp, saldo: trab - esp, faltas, incompletos, dias };
 }
 
-function resumoMes(mesStr) {
+const mesAnterior = (m) => { const [a, mm] = m.split('-').map(Number); return mesStrDe(new Date(a, mm - 2, 1)); };
+const mesSeguinte = (m) => { const [a, mm] = m.split('-').map(Number); return mesStrDe(new Date(a, mm, 1)); };
+const nomeMes = (m) => C.MESES[Number(m.slice(5, 7)) - 1];
+/** Transporte de saldo: cfg.transportes['AAAA-MM'] = { on, ajuste } leva o saldo final desse mês para o seguinte. */
+const transporteDe = (m) => { const t = (S.cfg.transportes || {})[m]; return t && t.on ? t : null; };
+
+/**
+ * Resumo do mês. saldoMes = só os dias do mês; anterior = saldo trazido do mês anterior (se marcado);
+ * saldo = saldoMes + anterior (é o banco de horas exibido).
+ */
+function resumoMes(mesStr, prof = 0) {
   const [ano, mes] = mesStr.split('-').map(Number);
   const ult = new Date(ano, mes, 0).getDate();
-  return resumoPeriodo(`${mesStr}-01`, `${mesStr}-${C.pad(ult)}`, feriadosMapa([ano]));
+  const base = resumoPeriodo(`${mesStr}-01`, `${mesStr}-${C.pad(ult)}`, feriadosMapa([ano]));
+  const prev = mesAnterior(mesStr);
+  const t = transporteDe(prev);
+  const ini = inicioContagem();
+  let anterior = 0;
+  if (t && ini && prev >= ini.slice(0, 7) && prof < 36) anterior = typeof t.ajuste === 'number' ? t.ajuste : resumoMes(prev, prof + 1).saldo;
+  return { ...base, saldoMes: base.saldo, anterior, saldo: base.saldo + anterior };
+}
+
+const parseSaldo = (txt) => {
+  const m = String(txt).trim().replace('−', '-').match(/^([+-]?)(\d{1,3}):([0-5]\d)$/);
+  return m ? (m[1] === '-' ? -1 : 1) * (Number(m[2]) * 60 + Number(m[3])) : null;
+};
+async function definirTransporte(mesOrigem, patch) {
+  const atual = (S.cfg.transportes || {})[mesOrigem] || { on: false, ajuste: null };
+  await salvarConfig({ transportes: { ...(S.cfg.transportes || {}), [mesOrigem]: { ...atual, ...patch } } });
+}
+
+function blocoTransporte(mesStr, r) {
+  const prev = mesAnterior(mesStr);
+  const ini = inicioContagem();
+  if (!ini || prev < ini.slice(0, 7)) return '';
+  const t = transporteDe(prev);
+  const final = resumoMes(prev).saldo;
+  if (!t && final === 0) return '';
+  const ajustado = t && typeof t.ajuste === 'number';
+  const admin = adminAtivo();
+  return `<div class="transp">
+    <label class="check-op"><input type="checkbox" data-field="transp" data-src="${prev}" ${t ? 'checked' : ''}>
+      <span><b>Trazer o saldo de ${nomeMes(prev)}</b><span>Saldo final de ${nomeMes(prev)}: <b class="num ${clsSaldo(final)}">${C.saldo(final)}</b>${t ? ` · somado ao banco de ${nomeMes(mesStr)}${ajustado ? ` como <b class="num">${C.saldo(t.ajuste)}</b> (ajustado)` : ''}` : ''}</span></span></label>
+    ${t ? (admin
+    ? `<form data-form="transp-ajuste" data-src="${prev}" class="transp-ajuste" novalidate>
+        <label class="campo" style="flex:1">Valor trazido (ex.: −03:15)<input type="text" name="valor" inputmode="text" class="num" value="${C.saldo(ajustado ? t.ajuste : final)}"></label>
+        <button type="submit" class="btn sec peq" style="width:auto;padding:0 14px">Ajustar</button>
+        ${ajustado ? `<button type="button" class="link-btn" style="color:var(--muted)" data-action="transp-total" data-src="${prev}">Usar o saldo total</button>` : ''}
+      </form>`
+    : '<p class="dica" style="color:var(--muted);margin:0">Para trazer só uma parte (ex.: só os últimos dias), desbloqueie o administrador e ajuste o valor.</p>') : ''}
+  </div>`;
 }
 
 /* ---------- mês: lançamentos ---------- */
@@ -1007,7 +1054,7 @@ function telaMes() {
   const { a: ano, m: mes } = mesDe(mesStr);
   const ult = new Date(ano, mes, 0).getDate();
   const ini = `${mesStr}-01`, fim = `${mesStr}-${C.pad(ult)}`;
-  const r = resumoPeriodo(ini, fim, feriadosMapa([ano]));
+  const r = resumoMes(mesStr);
   const prev = mesStrDe(new Date(ano, mes - 2, 1)), next = mesStrDe(new Date(ano, mes, 1));
   const inicio = inicioContagem();
   const atual = mesStr === hoje.slice(0, 7);
@@ -1035,6 +1082,8 @@ function telaMes() {
         <span class="muted" style="font-size:13px">${quando}</span>
         <span class="num saldo-grande ${r.saldo < 0 ? 'neg' : r.saldo > 0 ? 'pos' : ''}">${C.saldo(r.saldo)}</span>
         <span style="font-size:13px;color:var(--text-2)">${rotuloSaldo(r.saldo)}</span>
+        ${r.anterior ? `<span class="num" style="font-size:12px;color:var(--muted)">${nomeMes(mesStr)}: ${C.saldo(r.saldoMes)} · trazido de ${nomeMes(prev)}: ${C.saldo(r.anterior)}</span>` : ''}
+        ${transporteDe(mesStr) ? `<span style="font-size:12px;color:var(--info);font-weight:600">Este saldo foi levado para ${nomeMes(next)}.</span>` : ''}
       </div>
       <div class="barra grossa"><div style="width:${pct}%"></div></div>
       <div class="kpi3">
@@ -1044,6 +1093,7 @@ function telaMes() {
       </div>
     </section>
   </div><div class="col acoes-mes">
+    ${blocoTransporte(mesStr, r)}
     ${aviso}
     <div class="admin-mes">${painelAdmin('mes')}</div>
     ${todasFaltas.length ? `<button type="button" class="btn peq" data-action="preencher" data-datas="${todasFaltas.join(',')}">${ICON.raio} Preencher ${todasFaltas.length} dia${todasFaltas.length === 1 ? '' : 's'} sem registro com a jornada padrão</button>
@@ -1282,7 +1332,7 @@ function simMesCalc() {
   const ultimo = `${M.m}-${C.pad(new Date(a, m, 0).getDate())}`;
   const sal = C.salarioVigente(S.cfg, ultimo);
   const vh = sal / C.divisor(S.cfg);
-  return { r, n, faltas, horasDia, extras, trabRest, trabTotal, espTotal, saldoFim: trabTotal - espTotal, sal, vh };
+  return { r, n, faltas, horasDia, extras, trabRest, trabTotal, espTotal, saldoFim: trabTotal - espTotal + r.anterior, sal, vh };
 }
 function simMesRes() {
   const c = simMesCalc();
@@ -1306,6 +1356,7 @@ function simMesRes() {
   return `<div class="sim-destaque"><span class="muted">Saldo projetado no fim do mês</span><b class="num ${clsSaldo(c.saldoFim)}">${C.saldo(c.saldoFim)}</b><span>${C.hm(c.trabTotal)} de ${C.hm(c.espTotal)} previstas</span></div>
     <div class="barra grossa"><div style="width:${pct}%"></div></div>
     <div class="sim-linhas">
+      ${c.r.anterior ? `<div><span>Trazido de ${nomeMes(mesAnterior(SIM.mes.m))}</span><b class="num ${clsSaldo(c.r.anterior)}">${C.saldo(c.r.anterior)}</b></div>` : ''}
       <div><span>Saldo até agora</span><b class="num ${clsSaldo(c.r.saldo)}">${C.saldo(c.r.saldo)}</b></div>
       <div><span>Dias úteis restantes</span><b class="num">${c.n}${c.faltas ? ` (${c.faltas} falta${c.faltas > 1 ? 's' : ''})` : ''}</b></div>
       <div><span>Horas planejadas restantes</span><b class="num">${C.hm(c.trabRest)}</b></div>
@@ -1381,7 +1432,7 @@ function simQuitarRes() {
     <div class="sep"></div>
     <div class="sim-destaque"><span class="muted">Fazendo +${C.curto(ex)} por dia (${SIM.manterSaida ? `entrada às ${C.fromMin(Math.max(0, entradaPadrao - ex))}` : `saída às ${C.fromMin(saidaPadrao + ex)}`})</span><b class="num">${diasUteisTxt(n)}</b>
       <span>${alvo ? `Saldo zerado em <b>${C.DIAS[alvo.date.getDay()].toLowerCase()}, ${C.brDate(alvo.data)}</b>` : 'Mais de 8 meses — aumente os minutos extras.'}</span></div>
-    <p class="nota" style="margin:0">Banco de horas do mês atual. Combine com o empregador como a compensação será feita.</p>`;
+    <p class="nota" style="margin:0">Banco de horas do mês atual${bancoDoMes(agora()).anterior ? ', incluindo o saldo trazido do mês anterior' : ' (para incluir o mês anterior, marque “Trazer o saldo” na tela Mês)'}. Combine com o empregador como a compensação será feita.</p>`;
 }
 function vistaSimQuitar() {
   const Q = SIM.quitar;
@@ -1488,6 +1539,7 @@ document.addEventListener('click', async (ev) => {
     case 'sim-mes': { const [a, m] = SIM.mes.m.split('-').map(Number); SIM.mes.m = mesStrDe(new Date(a, m - 1 + Number(el.dataset.d), 1)); render(); break; }
     case 'sim-mes-h': SIM.mes.horasDia = C.hm(C.cargaDiaria(S.cfg) + Number(el.dataset.v)); render(); break;
     case 'sim-trat': SIM.mes.trat = el.dataset.t; render(); break;
+    case 'transp-total': if (adminAtivo()) { await definirTransporte(el.dataset.src, { ajuste: null }); toast('Usando o saldo total do mês anterior.'); render(); } break;
     case 'sem-toggle': S.semAberta = S.semAberta === el.dataset.w ? '__nenhuma' : el.dataset.w; render(); break;
     case 'mes-dia': S.mesSel = el.dataset.dia; render(); break;
     case 'preencher': {
@@ -1582,6 +1634,11 @@ document.addEventListener('input', (ev) => {
     if (o) o.textContent = C.hm(minDia(d));
     atualizarSimRes();
   }
+  if (f === 'transp') {
+    const src = ev.target.dataset.src;
+    definirTransporte(src, { on: ev.target.checked }).then(() => { toast(ev.target.checked ? `Saldo de ${nomeMes(src)} trazido para ${nomeMes(mesSeguinte(src))}.` : `Saldo de ${nomeMes(src)} não é mais trazido.`); render(); });
+    return;
+  }
   if (f === 'sim-manter') { SIM.manterSaida = ev.target.checked; atualizarSimRes(); }
   if (f === 'sim-m') { SIM.mes[ev.target.dataset.k] = ev.target.value; atualizarSimRes(); }
   if (f === 'sim-q') {
@@ -1624,6 +1681,15 @@ document.addEventListener('submit', async (ev) => {
   const tipo = form.dataset.form;
   if (!tipo) return;
   ev.preventDefault();
+  if (tipo === 'transp-ajuste') {
+    if (!adminAtivo()) return;
+    const v = parseSaldo(form.valor.value);
+    if (v === null) { toast('Use o formato −03:15 ou +01:30.'); return; }
+    await definirTransporte(form.dataset.src, { ajuste: v });
+    toast(`Valor trazido ajustado para ${C.saldo(v)}.`);
+    render();
+    return;
+  }
   if (tipo === 'lancar') {
     await salvarLancamento(ev.submitter && ev.submitter.value === 'proximo');
     return;
