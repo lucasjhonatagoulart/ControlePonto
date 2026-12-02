@@ -1,6 +1,6 @@
 // Service worker: guarda o app no aparelho para abrir sem internet.
 // Ao publicar uma nova versão, aumente VERSION para os aparelhos baixarem a atualização.
-const VERSION = 'ponto-v1.4.1';
+const VERSION = 'ponto-v1.5.0';
 const SHELL = [
   './',
   './index.html',

@@ -26,7 +26,7 @@ const S = {
   editarConexao: false
 };
 const $view = document.getElementById('view');
-const APP_VERSAO = '1.4.1'; // manter igual ao VERSION do sw.js
+const APP_VERSAO = '1.5.0'; // manter igual ao VERSION do sw.js
 
 /* ---------- utilidades ---------- */
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -230,6 +230,40 @@ function painelAdmin(contexto) {
     </form>`;
 }
 
+/* ---------- agenda (horários agendados) ---------- */
+// cfg.agenda['AAAA-MM-DD'] = { on, e, s, i } — plano do dia. Não altera a jornada esperada (saldo), só o horário previsto.
+const agendaDe = (data) => (S.cfg.agenda || {})[data] || null;
+/** Horários previstos do dia: agendados (se houver) ou a jornada padrão. */
+function horariosDoDia(data) {
+  const a = agendaDe(data);
+  if (!a) {
+    const cfg = S.cfg;
+    const carga = C.cargaDiaria(cfg);
+    const e = C.toMin(cfg.entrada);
+    const ii = e + Math.floor(carga / 2 / 30) * 30;
+    const iv = Number(cfg.intervalo);
+    return { tipo: 'padrao', hs: [e, ii, ii + iv, e + carga + iv].map(C.fromMin), e: cfg.entrada, s: C.saidaPrevista(cfg), i: iv, min: carga };
+  }
+  if (!a.on) return { tipo: 'folga', hs: ['', '', '', ''], min: 0 };
+  const e = C.toMin(a.e), sM = C.toMin(a.s), iv = Number(a.i) || 0;
+  const trab = Math.max(0, sM - e - iv);
+  const ii = e + Math.floor(trab / 2 / 30) * 30;
+  return { tipo: 'agendado', hs: iv ? [a.e, C.fromMin(ii), C.fromMin(ii + iv), a.s] : [a.e, '', '', a.s], e: a.e, s: a.s, i: iv, min: trab };
+}
+async function aplicarAgenda(itens) {
+  const limite = C.ymd(C.addDays(C.parseYmd(hojeStr()), -7));
+  const ag = {};
+  for (const [k, v] of Object.entries(S.cfg.agenda || {})) if (k >= limite) ag[k] = v;
+  for (const it of itens) ag[it.data] = { on: !!it.on, e: it.e, s: it.s, i: Number(it.i) || 0 };
+  await salvarConfig({ agenda: ag });
+}
+async function limparAgenda(datas) {
+  const ag = { ...(S.cfg.agenda || {}) };
+  datas.forEach((d) => delete ag[d]);
+  await salvarConfig({ agenda: ag });
+}
+const tagAgenda = (h) => (h.tipo === 'agendado' ? '<span class="tag-ag ag">Agendado</span>' : h.tipo === 'folga' ? '<span class="tag-ag ag">Folga agendada</span>' : '<span class="tag-ag">Jornada padrão</span>');
+
 /* ---------- componentes ---------- */
 function faixaConexao() {
   const e = sync.estado;
@@ -266,18 +300,16 @@ function telaInicio() {
   const mapa = feriadosMapa([...new Set([ini.getFullYear(), C.addDays(ini, 6).getFullYear()])]);
   const info = diaInfo(now, mapa, nowMs);
   const n = info.marcas.length;
-  const carga = C.cargaDiaria(cfg);
-  const entrada = C.toMin(cfg.entrada);
-  const iniInt = entrada + Math.floor(carga / 2 / 30) * 30;
-  const previstos = [entrada, iniInt, iniInt + Number(cfg.intervalo), entrada + carga + Number(cfg.intervalo)];
+  const plano = horariosDoDia(hoje);
+  const previstos = plano.hs;
   const pendIds = new Set(S.registros.filter((r) => r.sync === 'pendente').map((r) => r.id));
 
   const qtdSlots = Math.max(4, n + (n >= 4 && n % 2 === 0 ? 0 : 0));
   let slots = '';
   for (let i = 0; i < Math.max(qtdSlots, n); i++) {
     const m = info.marcas[i];
-    const cls = m ? 'feito' : i === n ? 'prox' : '';
-    const t = m ? C.horaDe(m.ts) : previstos[i] !== undefined ? C.fromMin(previstos[i]) : '—';
+    const cls = (m ? 'feito' : i === n ? 'prox' : '') + (!m && plano.tipo === 'agendado' && previstos[i] ? ' agendado' : '');
+    const t = m ? C.horaDe(m.ts) : previstos[i] ? previstos[i] : '—';
     const lbl = i < 4 ? ['Entrada', 'Início intervalo', 'Fim intervalo', 'Saída'][i] : C.tipoPorOrdem(i);
     slots += `<li class="slot ${cls}"><span class="l">${lbl}</span><span class="t num">${t}</span>${m && pendIds.has(m.id) ? '<span class="pend">Pendente</span>' : ''}</li>`;
   }
@@ -288,8 +320,10 @@ function telaInicio() {
 
   let previsto;
   if (info.fer.length) previsto = `Feriado: ${esc(info.fer[0].nome)} — registros contam como hora extra`;
+  else if (plano.tipo === 'agendado') previsto = `${tagAgenda(plano)} ${plano.e} – ${plano.s}${plano.i ? ' · Intervalo ' + C.curto(plano.i) : ' · sem intervalo'}`;
+  else if (plano.tipo === 'folga') previsto = `${tagAgenda(plano)} Hoje você planejou não trabalhar`;
   else if (!info.esp) previsto = 'Hoje não há jornada prevista';
-  else previsto = `Jornada prevista ${cfg.entrada} – ${C.saidaPrevista(cfg)} · Intervalo ${C.curto(Number(cfg.intervalo))}`;
+  else previsto = `${tagAgenda(plano)} ${cfg.entrada} – ${C.saidaPrevista(cfg)} · Intervalo ${C.curto(Number(cfg.intervalo))}`;
 
   // Semana
   let semTrab = 0, semEsp = 0, temFeriado = false, linhas = '';
@@ -310,7 +344,10 @@ function telaInicio() {
             : di.esp || di.trab ? 'Saldo ' + C.saldo(di.trab - di.esp) : '';
       corpo += `<span class="m num">${di.marcas.map((m) => C.horaDe(m.ts)).join(' · ')}</span><span class="s ${pend || (di.aberto && !di.ehHoje) ? 'warn' : ''}">${nota}</span>`;
     } else if (!di.fer.length) {
-      corpo += `<span class="s">${futuro ? 'Previsto ' + C.hm(di.esp) : di.ehHoje ? 'Nenhum registro ainda' : 'Sem registros'}</span>`;
+      const pl = horariosDoDia(di.data);
+      corpo += (futuro || di.ehHoje) && pl.tipo === 'agendado' ? `<span class="s ag">Agendado ${pl.e} – ${pl.s} · ${C.hm(pl.min)}</span>`
+        : (futuro || di.ehHoje) && pl.tipo === 'folga' ? '<span class="s ag">Folga agendada</span>'
+          : `<span class="s">${futuro ? 'Previsto ' + C.hm(di.esp) : di.ehHoje ? 'Nenhum registro ainda' : 'Sem registros'}</span>`;
     }
     linhas += `<li class="${di.ehHoje ? 'hoje' : ''}"><div class="dia"><span class="w">${C.DIAS_CURTO[d.getDay()]}</span><span class="n num">${C.pad(d.getDate())}</span></div><div class="info">${corpo}</div><span class="tot num">${di.marcas.length ? C.hm(di.trab) : '—'}</span></li>`;
   }
@@ -920,7 +957,10 @@ function linhaDiaSimples(di, v) {
     corpo += `<span class="s neg" style="font-weight:600">Sem registro · −${C.hm(di.esp)}</span>`;
     acao = `<a class="mini-btn" href="${lancarHref(di.data, v)}">${ICON.mais}Lançar</a>`;
   } else if (!di.fer.length) {
-    corpo += `<span class="s">${di.futuro ? 'Previsto ' + C.hm(di.esp) : di.ehHoje ? 'Hoje · nenhum registro ainda' : 'Antes do início da contagem'}</span>`;
+    const pl = horariosDoDia(di.data);
+    corpo += (di.futuro || di.ehHoje) && pl.tipo === 'agendado' ? `<span class="s ag">Agendado ${pl.e} – ${pl.s} · ${C.hm(pl.min)}</span>`
+      : (di.futuro || di.ehHoje) && pl.tipo === 'folga' ? '<span class="s ag">Folga agendada</span>'
+        : `<span class="s">${di.futuro ? 'Previsto ' + C.hm(di.esp) : di.ehHoje ? 'Hoje · nenhum registro ainda' : 'Antes do início da contagem'}</span>`;
   }
   return `<li class="${di.ehHoje ? 'hoje' : ''} ${di.falta ? 'falta' : ''}">${dia}<div class="info">${corpo}</div><span class="tot num">${tot}</span>${acao}</li>`;
 }
@@ -1270,7 +1310,9 @@ function simSemanaInit(wsStr) {
   const dias = [];
   for (let k = 0; k < 7; k++) {
     const di = diaInfo(C.addDays(ws, k), mapa, nowMs);
-    dias.push({ data: di.data, dow: di.date.getDay(), fer: di.fer[0] ? di.fer[0].nome : '', oc: di.oc, esp: di.esp, real: di.conta, trabReal: di.trab, on: di.esp > 0, e: p[0], s: p[3], i: Number(S.cfg.intervalo) });
+    const a = agendaDe(di.data);
+    dias.push({ data: di.data, dow: di.date.getDay(), fer: di.fer[0] ? di.fer[0].nome : '', oc: di.oc, esp: di.esp, real: di.conta, trabReal: di.trab,
+      on: a ? !!a.on : di.esp > 0, e: a && a.on ? a.e : p[0], s: a && a.on ? a.s : p[3], i: a && a.on ? Number(a.i) : Number(S.cfg.intervalo), agendado: !!a });
   }
   SIM.semana = { ws: wsStr, dias };
 }
@@ -1309,8 +1351,20 @@ function simSemanaLinha(d, i) {
       <label><span>Entrada</span><input type="time" class="num" value="${d.e}" data-field="sim-d" data-i="${i}" data-k="e"></label>
       <label><span>Saída</span><input type="time" class="num" value="${d.s}" data-field="sim-d" data-i="${i}" data-k="s"></label>
       <label><span>Intervalo</span><select data-field="sim-d" data-i="${i}" data-k="i">${ivs}</select></label>
-    </div><div class="sim-dir"><b class="num" data-out="simrow-${i}">${C.hm(minDia(d))}</b>${tog}</div></li>`;
+    </div><div class="sim-dir"><b class="num" data-out="simrow-${i}">${C.hm(minDia(d))}</b>${tog}${d.agendado ? '<span class="tag-ag ag mini">agendado</span>' : ''}</div></li>`;
 }
+function botoesAgendaSemana(W) {
+  const hoje = hojeStr();
+  const aplicaveis = W.dias.filter((d) => !d.real && d.data >= hoje && (d.on || d.esp > 0));
+  if (!aplicaveis.length) return '<p class="dica" style="color:var(--muted);margin:0">Semana encerrada — não há dias para agendar.</p>';
+  const agendados = W.dias.filter((d) => agendaDe(d.data)).length;
+  return `<div class="agenda-acoes">
+    <button type="button" class="btn peq" data-action="agendar-semana">${ICON.relogio} Aplicar e agendar ${diasTxt(aplicaveis.length)}</button>
+    ${agendados ? `<button type="button" class="link-btn" style="color:var(--muted)" data-action="limpar-agenda-semana">Limpar agendamentos desta semana (${agendados})</button>` : ''}
+    <p class="dica" style="color:var(--muted);margin:0">Os horários aparecem na tela inicial como <b>Agendado</b>. Sem agendamento, vale a jornada padrão.</p>
+  </div>`;
+}
+const diasTxt = (n) => `${n} dia${n === 1 ? '' : 's'}`;
 function vistaSimSemana() {
   if (!SIM.semana) {
     const hoje = C.parseYmd(hojeStr());
@@ -1334,6 +1388,7 @@ function vistaSimSemana() {
         <button type="button" data-action="sim-preset" data-p="sabado">+ Sábado 4h</button>
       </div>
       <ul class="sim-lista">${W.dias.map(simSemanaLinha).join('')}</ul>
+      ${botoesAgendaSemana(W)}
     </section>
   </div><div class="col">
     <section class="card s sim-res" data-out="sim-res" aria-live="polite">${simSemanaRes()}</section>
@@ -1448,7 +1503,8 @@ function simQuitarRes() {
       : `Saia às <b class="num">${C.fromMin(saidaPadrao + extra)}</b> em vez de ${C.fromMin(saidaPadrao)}`;
     blocoData = `<div class="sim-destaque"><span class="muted">Para zerar até ${C.brDate(ate)} (${diasUteisTxt(ateDias.length)})</span><b class="num">+${C.hm(extra)} por dia</b>
       <span>${viavel ? como : SIM.manterSaida ? 'Seria preciso entrar antes das 05:00 — escolha uma data mais distante.' : 'Não cabe em um dia de trabalho — escolha uma data mais distante.'}</span></div>
-      ${viavel && extra > 120 ? '<p class="msg erro" style="margin:0">Acima de 2h extras por dia — a CLT limita a 2h diárias (art. 59). Escolha uma data mais distante.</p>' : ''}`;
+      ${viavel && extra > 120 ? '<p class="msg erro" style="margin:0">Acima de 2h extras por dia — a CLT limita a 2h diárias (art. 59). Escolha uma data mais distante.</p>' : ''}
+      ${viavel ? `<button type="button" class="btn sec peq" data-action="agendar-quitar" data-modo="data" data-extra="${extra}" data-n="${ateDias.length}">${ICON.relogio} Agendar estes horários (${diasTxt(ateDias.length)})</button>` : ''}`;
   }
   const ex = Math.max(5, Number(Q.extra) || 30);
   const n = Math.ceil(deve / ex);
@@ -1458,6 +1514,7 @@ function simQuitarRes() {
     <div class="sep"></div>
     <div class="sim-destaque"><span class="muted">Fazendo +${C.curto(ex)} por dia (${SIM.manterSaida ? `entrada às ${C.fromMin(Math.max(0, entradaPadrao - ex))}` : `saída às ${C.fromMin(saidaPadrao + ex)}`})</span><b class="num">${diasUteisTxt(n)}</b>
       <span>${alvo ? `Saldo zerado em <b>${C.DIAS[alvo.date.getDay()].toLowerCase()}, ${C.brDate(alvo.data)}</b>` : 'Mais de 8 meses — aumente os minutos extras.'}</span></div>
+    ${alvo ? `<button type="button" class="btn sec peq" data-action="agendar-quitar" data-modo="min" data-extra="${ex}" data-n="${n}">${ICON.relogio} Agendar estes horários (${diasTxt(n)})</button>` : ''}
     <p class="nota" style="margin:0">Banco de horas do mês atual${bancoDoMes(agora()).anterior ? ', incluindo o saldo trazido do mês anterior' : ' (para incluir o mês anterior, marque “Trazer o saldo” na tela Mês)'}. Combine com o empregador como a compensação será feita.</p>`;
 }
 function vistaSimQuitar() {
@@ -1566,6 +1623,31 @@ document.addEventListener('click', async (ev) => {
     case 'sim-mes': { const [a, m] = SIM.mes.m.split('-').map(Number); SIM.mes.m = mesStrDe(new Date(a, m - 1 + Number(el.dataset.d), 1)); render(); break; }
     case 'sim-mes-h': SIM.mes.horasDia = C.hm(C.cargaDiaria(S.cfg) + Number(el.dataset.v)); render(); break;
     case 'sim-trat': SIM.mes.trat = el.dataset.t; render(); break;
+    case 'agendar-semana': {
+      const hoje = hojeStr();
+      const itens = SIM.semana.dias.filter((d) => !d.real && d.data >= hoje && (d.on || d.esp > 0)).map((d) => ({ data: d.data, on: d.on, e: d.e, s: d.s, i: d.i }));
+      await aplicarAgenda(itens);
+      SIM.semana.dias.forEach((d) => { if (itens.some((x) => x.data === d.data)) d.agendado = true; });
+      toast(`${diasTxt(itens.length)} agendado${itens.length === 1 ? '' : 's'}. Veja na tela inicial.`);
+      render(); break;
+    }
+    case 'limpar-agenda-semana': {
+      const datas = SIM.semana.dias.map((d) => d.data);
+      await limparAgenda(datas);
+      simSemanaInit(SIM.semana.ws);
+      toast('Agendamentos da semana removidos — volta a valer a jornada padrão.');
+      render(); break;
+    }
+    case 'agendar-quitar': {
+      const extra = Number(el.dataset.extra), n = Number(el.dataset.n);
+      const dias = proximosDiasUteis(240);
+      const lista = el.dataset.modo === 'data' ? dias.filter((d) => d.data <= SIM.quitar.ate) : dias.slice(0, n);
+      const e0 = C.toMin(S.cfg.entrada), s0 = C.toMin(C.saidaPrevista(S.cfg)), iv = Number(S.cfg.intervalo);
+      const itens = lista.map((d) => ({ data: d.data, on: true, e: C.fromMin(SIM.manterSaida ? e0 - extra : e0), s: C.fromMin(SIM.manterSaida ? s0 : s0 + extra), i: iv }));
+      await aplicarAgenda(itens);
+      toast(`${diasTxt(itens.length)} agendado${itens.length === 1 ? '' : 's'} (+${C.curto(extra)} por dia). Veja na tela inicial.`);
+      render(); break;
+    }
     case 'transp-total': if (adminAtivo()) { await definirTransporte(el.dataset.src, { ajuste: null }); toast('Usando o saldo total do mês anterior.'); render(); } break;
     case 'sem-toggle': S.semAberta = S.semAberta === el.dataset.w ? '__nenhuma' : el.dataset.w; render(); break;
     case 'mes-dia': S.mesSel = el.dataset.dia; render(); break;

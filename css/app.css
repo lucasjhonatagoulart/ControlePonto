@@ -429,3 +429,13 @@ input.grande { font-size: 20px !important; font-weight: 600; height: 52px !impor
 .transp-ajuste { display: flex; align-items: flex-end; gap: 8px; flex-wrap: wrap; }
 .corrigir-hoje { align-self: center; display: inline-flex; align-items: center; gap: 6px; min-height: 40px; padding: 0 12px; border-radius: 10px; font-size: 13px; font-weight: 600; color: var(--text-2); text-decoration: none; }
 .corrigir-hoje:hover { background: var(--surface-2); }
+
+/* ---------- Agenda ---------- */
+.tag-ag { display: inline-flex; align-items: center; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: var(--surface-2); color: var(--muted); vertical-align: middle; margin-right: 4px; }
+.tag-ag.ag { background: var(--info-bg); color: var(--info); }
+.tag-ag.mini { font-size: 10px; padding: 1px 6px; margin: 0; }
+.slot.agendado { border-color: var(--info); border-style: dashed; color: var(--info); }
+.slot.agendado .t { color: var(--info); }
+.slot.agendado.prox { border-width: 1.5px; }
+.info .s.ag { color: var(--info); font-weight: 600; }
+.agenda-acoes { display: flex; flex-direction: column; gap: 8px; padding-top: 4px; }
