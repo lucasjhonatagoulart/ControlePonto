@@ -26,7 +26,7 @@ const S = {
   editarConexao: false
 };
 const $view = document.getElementById('view');
-const APP_VERSAO = '1.4.0'; // manter igual ao VERSION do sw.js
+const APP_VERSAO = '1.4.1'; // manter igual ao VERSION do sw.js
 
 /* ---------- utilidades ---------- */
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -189,14 +189,24 @@ async function conferirSenha(senha) {
   if (!S.cfg.adminHash || !senha) return false;
   return (await hashSenha(senha, S.cfg.adminSalt)).hash === S.cfg.adminHash;
 }
+function agendarBloqueio() {
+  clearTimeout(desbloquearAdmin.t);
+  const resta = S.adminAte - Date.now();
+  if (resta > 0) desbloquearAdmin.t = setTimeout(() => { S.adminAte = 0; guardarAdmin(); S.editando = null; S.confirmarLimpeza = false; render(); toast('Modo administrador bloqueado.'); }, resta + 500);
+}
+// O desbloqueio sobrevive a recarregar/reabrir o app enquanto os 10 minutos não terminam (só nesta aba/janela).
+function guardarAdmin() { try { sessionStorage.setItem('adminAte', String(S.adminAte)); } catch (e) {} }
+function restaurarAdmin() {
+  try { const v = Number(sessionStorage.getItem('adminAte')) || 0; if (v > Date.now()) { S.adminAte = v; agendarBloqueio(); } } catch (e) {}
+}
 function desbloquearAdmin() {
   S.adminAte = Date.now() + ADMIN_MINUTOS * 60000;
+  guardarAdmin();
+  agendarBloqueio();
   S.pedirSenha = false;
   S.adminMsg = null;
-  clearTimeout(desbloquearAdmin.t);
-  desbloquearAdmin.t = setTimeout(() => { S.editando = null; S.confirmarLimpeza = false; render(); toast('Modo administrador bloqueado.'); }, ADMIN_MINUTOS * 60000 + 500);
 }
-function bloquearAdmin() { S.adminAte = 0; S.editando = null; S.confirmarRemocao = null; S.confirmarLimpeza = false; clearTimeout(desbloquearAdmin.t); }
+function bloquearAdmin() { S.adminAte = 0; guardarAdmin(); S.editando = null; S.confirmarRemocao = null; S.confirmarLimpeza = false; clearTimeout(desbloquearAdmin.t); }
 
 /** Botão/caixa de senha que libera a edição de registros. */
 function painelAdmin(contexto) {
@@ -335,6 +345,7 @@ function telaInicio() {
     <button type="button" class="btn-registrar" data-action="registrar">${ICON.relogio} Registrar ${proximo}</button>
     ${S.aviso ? `<p class="aviso ${S.aviso.off ? 'off' : ''}" role="status">${esc(S.aviso.txt)}</p>` : ''}
     <ol class="slots" aria-label="Marcações de hoje">${slots}</ol>
+    ${n ? `<a class="corrigir-hoje" href="#/lancar?data=${hoje}&v=semanas&volta=inicio">${adminAtivo() ? ICON.cadeadoAberto : ICON.cadeado} Corrigir horários de hoje</a>` : ''}
   </section>
   <section class="resumo" aria-label="Resumo">
     <div><span class="l">Hoje</span><span class="v num">${C.hm(info.trab)}</span><span class="d">de ${C.hm(info.esp)}</span></div>
@@ -1137,6 +1148,7 @@ function folhaLancar() {
       <form data-form="lancar" style="display:flex;flex-direction:column;gap:14px" novalidate>
         <div role="radiogroup" aria-label="Tipo do dia" class="tipos-dia">${tipos}</div>
         ${F.tipo === 'trabalhado' ? `<div class="duas">${campos}</div>
+        ${data === hojeStr() ? '<p class="dica" style="color:var(--muted);margin:0">Dia em andamento: corrija os horários já feitos e deixe em branco os que ainda não chegaram.</p>' : ''}
         <div style="display:flex;gap:6px">
           <button type="button" class="btn sec peq" data-action="lanc-padrao">Jornada padrão</button>
           <button type="button" class="btn sec peq" data-action="lanc-copiar">Copiar dia anterior</button>
@@ -1159,15 +1171,29 @@ function totalLancamento() {
   const hs = S.form.h.filter(Boolean).map(C.toMin);
   let t = 0;
   for (let i = 0; i + 1 < hs.length; i += 2) t += Math.max(0, hs[i + 1] - hs[i]);
+  const ehHoje = S.form.lancarKey === hojeStr();
+  if (ehHoje && hs.length % 2 === 1) {
+    const agoraMin = agora().getHours() * 60 + agora().getMinutes();
+    t += Math.max(0, agoraMin - hs[hs.length - 1]);
+    return `${C.hm(t)} até agora · dia em andamento`;
+  }
   const d = C.parseYmd(S.form.lancarKey);
   const esp = C.esperado(S.cfg, d, feriadosMapa([d.getFullYear()])[S.form.lancarKey]);
   return `${C.hm(t)} · saldo ${C.saldo(t - esp)}`;
 }
 
-function validarHoras(hs) {
-  if (hs.length < 2) return 'Informe pelo menos entrada e saída.';
-  if (hs.length % 2) return 'Os horários precisam formar pares (entrada/saída). Deixe vazio só o par do intervalo.';
+function validarHoras(hs, data) {
+  const ehHoje = data === hojeStr();
+  if (!hs.length) return 'Informe pelo menos o horário de entrada.';
+  // Dia em andamento: pode salvar sem a saída (marcações ímpares).
+  if (!ehHoje && hs.length < 2) return 'Informe pelo menos entrada e saída.';
+  if (!ehHoje && hs.length % 2) return 'Os horários precisam formar pares (entrada/saída). Deixe vazio só o par do intervalo.';
   for (let i = 1; i < hs.length; i++) if (C.toMin(hs[i]) <= C.toMin(hs[i - 1])) return 'Os horários precisam estar em ordem crescente.';
+  if (ehHoje) {
+    const agoraMin = agora().getHours() * 60 + agora().getMinutes();
+    const futuro = hs.find((h) => C.toMin(h) > agoraMin);
+    if (futuro) return `O horário ${futuro} ainda não chegou — deixe em branco e registre na hora.`;
+  }
   return '';
 }
 
@@ -1186,7 +1212,7 @@ async function salvarLancamento(proximo) {
   let horas = [];
   if (F.tipo === 'trabalhado') {
     horas = F.h.filter(Boolean);
-    const erro = validarHoras(horas);
+    const erro = validarHoras(horas, data);
     if (erro) { F.erro = erro; document.querySelector('[data-out="lanc-erro"]').textContent = erro; return; }
   }
   await lancarDias([{ data, horas, oc: F.tipo === 'trabalhado' ? null : F.tipo }]);
@@ -1197,7 +1223,7 @@ async function salvarLancamento(proximo) {
     if (n) { location.hash = lancarHref(n, v); return; }
     toast('Nenhum outro dia sem registro neste mês.');
   }
-  location.hash = linkMes(data.slice(0, 7), v);
+  location.hash = S.q.volta === 'inicio' ? '#/' : linkMes(data.slice(0, 7), v);
 }
 
 /* ---------- simulação ---------- */
@@ -1509,6 +1535,7 @@ window.addEventListener('hashchange', () => {
 
 /* ---------- eventos ---------- */
 const fecharFolha = () => {
+  if (S.rota === '/lancar' && S.q.volta === 'inicio') { location.hash = '#/'; return; }
   if (S.rota === '/lancar') { location.hash = linkMes((S.q.data || hojeStr()).slice(0, 7), S.q.v || 'semanas'); return; }
   location.hash = '#/calendario?m=' + (S.q.data || hojeStr()).slice(0, 7);
 };
@@ -1834,6 +1861,7 @@ function registrarSW() {
 /* ---------- início ---------- */
 (async function iniciar() {
   aplicarTema();
+  restaurarAdmin();
   lerRota();
   ultimaRota = S.rota;
   await carregar();

@@ -427,3 +427,5 @@ input.grande { font-size: 20px !important; font-weight: 600; height: 52px !impor
 .transp { display: flex; flex-direction: column; gap: 10px; }
 .transp .check-op span span b { font-weight: 700; }
 .transp-ajuste { display: flex; align-items: flex-end; gap: 8px; flex-wrap: wrap; }
+.corrigir-hoje { align-self: center; display: inline-flex; align-items: center; gap: 6px; min-height: 40px; padding: 0 12px; border-radius: 10px; font-size: 13px; font-weight: 600; color: var(--text-2); text-decoration: none; }
+.corrigir-hoje:hover { background: var(--surface-2); }
