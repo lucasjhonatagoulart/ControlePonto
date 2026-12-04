@@ -26,7 +26,7 @@ const S = {
   editarConexao: false
 };
 const $view = document.getElementById('view');
-const APP_VERSAO = '1.5.0'; // manter igual ao VERSION do sw.js
+const APP_VERSAO = '1.6.0'; // manter igual ao VERSION do sw.js
 
 /* ---------- utilidades ---------- */
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -102,15 +102,16 @@ function diaInfo(date, mapa, agoraMs) {
   const ehHoje = data === hojeStr();
   const t = C.trabalhado(marcas, agoraMs, ehHoje);
   const oc = ocorrencia(data);
-  const esp = oc === 'atestado' ? 0 : C.esperado(S.cfg, date, fer);
+  const per = periodoDe(data);
+  const esp = oc === 'atestado' || (per && per.abonado) ? 0 : C.esperado(S.cfg, date, fer);
   const hoje = hojeStr();
   const ini = inicioContagem();
   const encerrada = marcas.length >= 4 && !t.aberto;
   // Conta no saldo: dias desde o início da contagem até ontem; hoje só depois da saída final.
   const conta = !!ini && data >= ini && (data < hoje || (ehHoje && encerrada));
-  const falta = conta && esp > 0 && !marcas.length && !oc;
+  const falta = conta && esp > 0 && !marcas.length && !oc && !per;
   const incompleto = !ehHoje && marcas.length % 2 === 1;
-  return { data, date, marcas, fer, ehHoje, trab: t.min, aberto: t.aberto, esp, oc, conta, falta, incompleto, futuro: data > hoje };
+  return { data, date, marcas, fer, ehHoje, trab: t.min, aberto: t.aberto, esp, oc, per, conta, falta, incompleto, futuro: data > hoje };
 }
 
 /** Banco de horas do mês (mesmo cálculo da tela Mês). */
@@ -230,6 +231,50 @@ function painelAdmin(contexto) {
     </form>`;
 }
 
+/* ---------- períodos: férias e recessos ---------- */
+// cfg.periodos = [{ id, tipo: 'ferias'|'recesso', ini, fim, nome, abonado }]
+const TIPOS_PERIODO = {
+  ferias: { nome: 'Férias', cor: '#15803D', dica: 'Descanso anual remunerado' },
+  recesso: { nome: 'Recesso', cor: '#A16207', dica: 'Fim de ano, pausa coletiva…' }
+};
+const periodos = () => (S.cfg.periodos || []).filter((p) => !p.removido);
+const periodoDe = (data) => periodos().find((p) => data >= p.ini && data <= p.fim) || null;
+const diasCorridos = (ini, fim) => Math.round((C.parseYmd(fim) - C.parseYmd(ini)) / 86400000) + 1;
+/** Dias úteis e horas de jornada dentro do período (sem fins de semana e feriados). */
+function uteisDoPeriodo(ini, fim) {
+  const a = C.parseYmd(ini);
+  const mapa = feriadosMapa([a.getFullYear(), C.parseYmd(fim).getFullYear()]);
+  let dias = 0, min = 0;
+  for (let d = a; C.ymd(d) <= fim; d = C.addDays(d, 1)) {
+    const esp = C.esperado(S.cfg, d, mapa[C.ymd(d)]);
+    if (esp > 0) { dias++; min += esp; }
+  }
+  return { dias, min };
+}
+/** Horas equivalentes a N dias corridos de férias (proporcional à jornada semanal). */
+const horasDeDias = (dias) => Math.round((dias / 7) * C.semanal(S.cfg) * 60);
+function saldoFerias() {
+  const porAno = Number(S.cfg.feriasDiasAno) || 30;
+  const hoje = hojeStr();
+  const fer = periodos().filter((p) => p.tipo === 'ferias');
+  const usados = fer.filter((p) => p.ini <= hoje).reduce((a, p) => a + diasCorridos(p.ini, p.fim > hoje ? hoje : p.fim), 0);
+  const agendados = fer.reduce((a, p) => a + diasCorridos(p.ini, p.fim), 0) - usados;
+  if (!S.cfg.admissao) return { semAdmissao: true, porAno, usados, agendados };
+  const ad = C.parseYmd(S.cfg.admissao), h = C.parseYmd(hoje);
+  let meses = (h.getFullYear() - ad.getFullYear()) * 12 + (h.getMonth() - ad.getMonth());
+  if (h.getDate() < ad.getDate()) meses--;
+  meses = Math.max(0, meses);
+  const completos = Math.floor(meses / 12);
+  const direito = completos * porAno;
+  const proporcional = Math.floor(((meses % 12) / 12) * porAno);
+  const proxAquisitivo = C.ymd(new Date(ad.getFullYear() + completos + 1, ad.getMonth(), ad.getDate()));
+  return { porAno, meses, completos, direito, proporcional, usados, agendados, disponivel: direito - usados - agendados, proxAquisitivo };
+}
+async function salvarPeriodo(p) {
+  const lista = (S.cfg.periodos || []).filter((x) => x.id !== p.id).concat(p);
+  await salvarConfig({ periodos: lista });
+}
+
 /* ---------- agenda (horários agendados) ---------- */
 // cfg.agenda['AAAA-MM-DD'] = { on, e, s, i } — plano do dia. Não altera a jornada esperada (saldo), só o horário previsto.
 const agendaDe = (data) => (S.cfg.agenda || {})[data] || null;
@@ -319,7 +364,9 @@ function telaInicio() {
   const proximo = C.tipoPorOrdem(n).toLowerCase();
 
   let previsto;
-  if (info.fer.length) previsto = `Feriado: ${esc(info.fer[0].nome)} — registros contam como hora extra`;
+  const perHoje = periodoDe(hoje);
+  if (perHoje) previsto = `<span class="tag-ag" style="background:${TIPOS_PERIODO[perHoje.tipo].cor};color:#fff">${TIPOS_PERIODO[perHoje.tipo].nome}</span> até ${C.brDate(perHoje.fim)}${perHoje.abonado ? '' : ' · a compensar'}`;
+  else if (info.fer.length) previsto = `Feriado: ${esc(info.fer[0].nome)} — registros contam como hora extra`;
   else if (plano.tipo === 'agendado') previsto = `${tagAgenda(plano)} ${plano.e} – ${plano.s}${plano.i ? ' · Intervalo ' + C.curto(plano.i) : ' · sem intervalo'}`;
   else if (plano.tipo === 'folga') previsto = `${tagAgenda(plano)} Hoje você planejou não trabalhar`;
   else if (!info.esp) previsto = 'Hoje não há jornada prevista';
@@ -332,18 +379,19 @@ function telaInicio() {
     const di = diaInfo(d, mapa, nowMs);
     semTrab += di.trab; semEsp += di.esp;
     if (di.fer.length && cfg.dias[d.getDay()]) temFeriado = true;
-    if (!di.marcas.length && !di.fer.length && !di.esp) continue;
+    if (!di.marcas.length && !di.fer.length && !di.esp && !(di.per && cfg.dias[d.getDay()])) continue;
     const pend = di.marcas.filter((m) => pendIds.has(m.id)).length;
     const futuro = di.data > hoje;
     let corpo = '';
     if (di.fer.length) corpo += `<span class="h">${esc(di.fer[0].nome)}</span>${tagFeriado(di.fer[0])}`;
+    else if (di.per && !di.marcas.length) corpo += `<span class="h">${TIPOS_PERIODO[di.per.tipo].nome}</span><span class="tag" style="background:${TIPOS_PERIODO[di.per.tipo].cor}">até ${C.brDate(di.per.fim)}</span>`;
     if (di.marcas.length) {
       const nota = pend ? `${pend} registro${pend > 1 ? 's' : ''} aguardando envio`
         : di.ehHoje && (di.aberto || di.marcas.length < 4) ? (di.aberto ? 'Hoje · em andamento' : 'Hoje · em intervalo')
           : di.aberto ? 'Marcação ímpar — inclua a saída no Calendário'
             : di.esp || di.trab ? 'Saldo ' + C.saldo(di.trab - di.esp) : '';
       corpo += `<span class="m num">${di.marcas.map((m) => C.horaDe(m.ts)).join(' · ')}</span><span class="s ${pend || (di.aberto && !di.ehHoje) ? 'warn' : ''}">${nota}</span>`;
-    } else if (!di.fer.length) {
+    } else if (!di.fer.length && !di.per) {
       const pl = horariosDoDia(di.data);
       corpo += (futuro || di.ehHoje) && pl.tipo === 'agendado' ? `<span class="s ag">Agendado ${pl.e} – ${pl.s} · ${C.hm(pl.min)}</span>`
         : (futuro || di.ehHoje) && pl.tipo === 'folga' ? '<span class="s ag">Folga agendada</span>'
@@ -421,13 +469,15 @@ function telaCalendario() {
     const fer = mapa[ds] || [];
     const trab = marcasDoDia(ds).length > 0;
     const fds = !S.cfg.dias[d.getDay()];
-    const cls = ['cel', fora && 'fora', !fora && fer.length && 'fer', !fora && !fer.length && fds && 'fds', trab && 'trab', ds === hoje && 'hoje', ds === sel && 'sel'].filter(Boolean).join(' ');
-    const style = !fora && fer.length ? ` style="background:${corDe(fer[0].tipo)}"` : '';
-    const aria = `${d.getDate()} de ${C.MESES[d.getMonth()]}${fer.length ? ', feriado ' + (TIPOS_FERIADO[fer[0].tipo] || {}).nome + ': ' + fer[0].nome : ''}${trab ? ', com registros' : ''}`;
+    const per = !fora ? periodoDe(ds) : null;
+    const cls = ['cel', fora && 'fora', !fora && (fer.length || per) && 'fer', !fora && !fer.length && !per && fds && 'fds', trab && 'trab', ds === hoje && 'hoje', ds === sel && 'sel', per && 'periodo'].filter(Boolean).join(' ');
+    const style = !fora && fer.length ? ` style="background:${corDe(fer[0].tipo)}"` : per ? ` style="background:${TIPOS_PERIODO[per.tipo].cor}"` : '';
+    const aria = `${d.getDate()} de ${C.MESES[d.getMonth()]}${fer.length ? ', feriado ' + (TIPOS_FERIADO[fer[0].tipo] || {}).nome + ': ' + fer[0].nome : ''}${per ? ', ' + TIPOS_PERIODO[per.tipo].nome.toLowerCase() : ''}${trab ? ', com registros' : ''}`;
     cels += `<button type="button" class="${cls}"${style} data-action="cal-dia" data-dia="${ds}" aria-label="${esc(aria)}" aria-pressed="${ds === sel}"><span class="n num">${d.getDate()}</span><span class="p"></span></button>`;
   }
 
   const legenda = Object.values(TIPOS_FERIADO).map((t) => `<span><span class="sw" style="background:${t.cor}"></span>${t.nome}</span>`).join('')
+    + Object.values(TIPOS_PERIODO).map((t) => `<span><span class="sw" style="background:${t.cor}"></span>${t.nome}</span>`).join('')
     + '<span><span class="sw" style="width:8px;height:8px;border-radius:4px;background:var(--ok-dot);margin:0 2px"></span>Dia trabalhado</span>';
 
   // Detalhe do dia
@@ -435,6 +485,12 @@ function telaCalendario() {
   const di = diaInfo(dSel, mapa, now.getTime());
   const pendIds = new Set(S.registros.filter((r) => r.sync === 'pendente').map((r) => r.id));
   let det = `<span class="k">${C.DIAS[dSel.getDay()]}, ${dSel.getDate()} de ${C.MESES[dSel.getMonth()]}</span>`;
+  if (di.per) {
+    const tp = TIPOS_PERIODO[di.per.tipo];
+    det += `<span class="t">${tp.nome}${di.per.nome ? ' · ' + esc(di.per.nome) : ''}</span><span class="tag" style="background:${tp.cor}">${C.brDate(di.per.ini)} a ${C.brDate(di.per.fim)}</span>
+      <span class="x">${di.per.abonado ? 'Dias abonados — não contam como dívida.' : 'Para compensar depois — os dias úteis contam como dívida.'}</span>
+      <a class="btn sec peq" href="#/periodo?id=${encodeURIComponent(di.per.id)}">Editar ${tp.nome.toLowerCase()}</a>`;
+  }
   if (di.fer.length) {
     di.fer.forEach((f) => { det += `<span class="t">${esc(f.nome)}</span>${tagFeriado(f)}`; });
     det += `<span class="x">Dia não útil — não conta na carga semanal. Registros neste dia entram como hora extra.</span>`;
@@ -490,7 +546,10 @@ function telaCalendario() {
   return `
   <header class="top">
     <h1>Calendário</h1>
-    <a class="btn peq" style="width:auto;padding:0 14px;gap:6px;height:44px" href="#/feriado?data=${sel}">${ICON.mais} Marcar feriado</a>
+    <div style="display:flex;gap:8px">
+      <a class="btn sec peq" style="width:auto;padding:0 12px;gap:4px;height:44px" href="#/periodo?ini=${sel}" aria-label="Agendar férias ou recesso">${ICON.mais} Férias</a>
+      <a class="btn peq" style="width:auto;padding:0 12px;gap:4px;height:44px" href="#/feriado?data=${sel}" aria-label="Marcar feriado">${ICON.mais} Feriado</a>
+    </div>
   </header>
   <div class="cols"><div class="col">
   <section class="card" aria-label="${C.MESES[mes - 1]} de ${ano}" style="padding:16px 14px 18px;gap:12px">
@@ -506,10 +565,86 @@ function telaCalendario() {
   </div><div class="col">
   <section class="card s det" aria-label="Dia selecionado" style="gap:8px">${det}</section>
   <section class="bloco" aria-labelledby="fm">
+    ${cartaoFerias()}
     <div class="bloco-head"><h2 id="fm">Feriados do mês</h2></div>
     <ul class="lista">${listaFer || '<li><span class="vazio">Nenhum feriado neste mês.</span></li>'}</ul>
   </section>
   </div></div>`;
+}
+
+/* ---------- férias: resumo e períodos ---------- */
+function cartaoFerias() {
+  const f = saldoFerias();
+  const hoje = hojeStr();
+  const lista = periodos().filter((p) => p.fim >= hoje).sort((a, b) => a.ini.localeCompare(b.ini));
+  const itens = lista.map((p) => {
+    const tp = TIPOS_PERIODO[p.tipo];
+    const u = uteisDoPeriodo(p.ini, p.fim);
+    return `<li><a class="fer-item" href="#/periodo?id=${encodeURIComponent(p.id)}" style="display:flex;align-items:center;gap:12px;width:100%">
+      <span class="badge" style="background:${tp.cor};font-size:11px;width:auto;padding:0 10px">${tp.nome}</span>
+      <div class="info"><span class="h num" style="font-size:14px">${C.brDate(p.ini)} a ${C.brDate(p.fim)}</span><span class="s">${diasCorridos(p.ini, p.fim)} dias corridos · ${u.dias} úteis · ${C.hm(u.min)} h${p.abonado ? '' : ' · a compensar'}${p.nome ? ' · ' + esc(p.nome) : ''}</span></div></a></li>`;
+  }).join('');
+  const horas = (d) => C.hm(horasDeDias(d));
+  const corpo = f.semAdmissao
+    ? `<a class="aviso-card" href="#/cadastro">Cadastre a <b>data de admissão</b> para calcular o direito a férias (${f.porAno} dias por ano).</a>
+       <div class="kpi3"><div><span class="muted">Usados</span><b class="num">${f.usados} dias</b></div><div><span class="muted">Agendados</span><b class="num">${f.agendados} dias</b></div><div></div></div>`
+    : `<div class="ferias-destaque"><span class="muted">Disponível</span><b class="num ${f.disponivel < 0 ? 'neg' : ''}">${f.disponivel} dias</b><span class="num">≈ ${horas(Math.max(0, f.disponivel))} horas</span></div>
+       <div class="kpi3">
+         <div><span class="muted">Direito adquirido</span><b class="num">${f.direito} dias</b><span class="num muted" style="font-size:11px">≈ ${horas(f.direito)} h</span></div>
+         <div><span class="muted">Usados</span><b class="num">${f.usados} dias</b><span class="num muted" style="font-size:11px">≈ ${horas(f.usados)} h</span></div>
+         <div><span class="muted">Agendados</span><b class="num">${f.agendados} dias</b><span class="num muted" style="font-size:11px">≈ ${horas(f.agendados)} h</span></div>
+       </div>
+       <p class="dica" style="color:var(--muted);margin:0">Período aquisitivo atual: ${f.proporcional} de ${f.porAno} dias proporcionais (${f.meses % 12} de 12 meses). Novo período completo em ${C.brDate(f.proxAquisitivo)}.</p>`;
+  return `<section class="card s" aria-labelledby="hf" style="margin-bottom:12px">
+    <div class="bloco-head" style="padding:0"><h2 id="hf" style="font-size:16px">Férias</h2><a class="link-mini" href="#/periodo">${ICON.mais} Agendar</a></div>
+    ${corpo}
+    ${itens ? `<ul class="lista" style="background:var(--surface-2)">${itens}</ul>` : ''}
+  </section>`;
+}
+
+/* ---------- folha: férias / recesso ---------- */
+function folhaPeriodo() {
+  const id = S.q.id || '';
+  const atual = id ? periodos().find((p) => p.id === id) : null;
+  if (S.form.periodoKey !== (id || 'novo')) {
+    const ini = atual ? atual.ini : /^\d{4}-\d{2}-\d{2}$/.test(S.q.ini || '') ? S.q.ini : hojeStr();
+    S.form = { periodoKey: id || 'novo', tipo: atual ? atual.tipo : 'ferias', ini, fim: atual ? atual.fim : C.ymd(C.addDays(C.parseYmd(ini), 29)), nome: atual ? atual.nome || '' : '', abonado: atual ? !!atual.abonado : true, erro: '' };
+  }
+  const F = S.form;
+  const tipos = Object.entries(TIPOS_PERIODO).map(([k, t]) => `<button type="button" class="tipo" role="radio" aria-checked="${F.tipo === k}" data-action="per-tipo" data-t="${k}" style="color:${t.cor}"><span class="sw" style="background:${t.cor}"></span><span class="tx" style="color:var(--text)"><b>${t.nome}</b><span>${t.dica}</span></span></button>`).join('');
+  return `
+  <div class="folha-bg" data-action="fechar-folha-bg">
+    <section class="folha" role="dialog" aria-modal="true" aria-labelledby="pf">
+      <span class="alca" aria-hidden="true"></span>
+      <div class="cab">
+        <h1 id="pf" class="display">${atual ? 'Editar período' : 'Agendar férias / recesso'}</h1>
+        <button type="button" class="icon-btn" style="background:var(--surface-2)" data-action="fechar-folha" aria-label="Fechar">${ICON.fechar}</button>
+      </div>
+      <form data-form="periodo" style="display:flex;flex-direction:column;gap:16px" novalidate>
+        <fieldset><legend>Tipo</legend><div class="tipos" role="radiogroup">${tipos}</div></fieldset>
+        <div class="duas">
+          <label class="campo">Início<input type="date" class="num" value="${F.ini}" data-field="per" data-k="ini"></label>
+          <label class="campo">Fim<input type="date" class="num" value="${F.fim}" min="${F.ini}" data-field="per" data-k="fim"></label>
+        </div>
+        <div class="linha-info" data-out="per-resumo">${resumoPeriodoTxt()}</div>
+        <label class="campo">Observação (opcional)<input type="text" maxlength="60" placeholder="Ex.: Férias de verão, recesso de fim de ano" value="${esc(F.nome)}" data-field="per" data-k="nome"></label>
+        <button type="button" class="switch" role="switch" aria-checked="${F.abonado}" data-action="per-abono"><span class="tx"><b>Abonado</b><span>${F.abonado ? 'Os dias não contam como dívida' : 'Os dias úteis contam como dívida (compensar depois)'}</span></span><span class="trk"><span class="knb"></span></span></button>
+        <p class="msg erro" data-out="per-erro" role="alert">${esc(F.erro || '')}</p>
+        <div class="duas">
+          <button type="button" class="btn sec" data-action="fechar-folha">Cancelar</button>
+          <button type="submit" class="btn">Salvar</button>
+        </div>
+        ${atual ? '<button type="button" class="link-btn" data-action="per-remover" style="align-self:center">Remover período</button>' : ''}
+      </form>
+    </section>
+  </div>`;
+}
+function resumoPeriodoTxt() {
+  const F = S.form;
+  if (!F.ini || !F.fim || F.fim < F.ini) return '<span class="neg">Escolha um fim igual ou depois do início.</span>';
+  const u = uteisDoPeriodo(F.ini, F.fim);
+  const dc = diasCorridos(F.ini, F.fim);
+  return `<span style="color:var(--text-2)">${dc} dias corridos · ${u.dias} úteis</span><span class="num" style="font-weight:600">${C.hm(u.min)} h de jornada</span>`;
 }
 
 /* ---------- folha: marcar/editar feriado ---------- */
@@ -638,6 +773,7 @@ function telaCadastro() {
   <section class="card s" aria-labelledby="s2">
     <h2 id="s2" class="sec-title">2 · Regime de trabalho</h2>
     <div class="opcoes" role="radiogroup" aria-labelledby="s2">${regimes}</div>
+    <label class="campo">Dias de férias por ano<input type="number" min="0" max="60" value="${Number(cfg.feriasDiasAno) || 30}" data-cfg="feriasDiasAno" inputmode="numeric"></label>
     ${cfg.regime === 'pj' ? `<label class="campo">Horas previstas por semana<input type="number" min="1" max="70" value="${C.semanal(cfg)}" data-cfg="semanalPJ" inputmode="numeric"></label>` : ''}
   </section>
 
@@ -941,9 +1077,10 @@ function linhaDiaSimples(di, v) {
   const d = di.date;
   const dia = `<div class="dia"><span class="w">${C.DIAS_CURTO[d.getDay()]}</span><span class="n num">${C.pad(d.getDate())}</span></div>`;
   const fds = !S.cfg.dias[d.getDay()];
-  if (!di.marcas.length && !di.fer.length && !di.oc && fds) return `<li class="compacto"><span class="num">${C.DIAS_CURTO[d.getDay()]} ${C.pad(d.getDate())}</span><span>Descanso</span></li>`;
+  if (!di.marcas.length && !di.fer.length && !di.oc && !di.per && fds) return `<li class="compacto"><span class="num">${C.DIAS_CURTO[d.getDay()]} ${C.pad(d.getDate())}</span><span>Descanso</span></li>`;
   let corpo = '', tot = '—', acao = '';
   if (di.fer.length) corpo += `<span class="h">${esc(di.fer[0].nome)}</span>${tagFeriado(di.fer[0])}`;
+  else if (di.per && !di.marcas.length) corpo += `<span class="h">${TIPOS_PERIODO[di.per.tipo].nome}</span><span class="s">${di.per.abonado ? 'Abonado' : 'Conta como dívida: −' + C.hm(di.esp)}</span>`;
   if (di.oc) {
     corpo += `<span class="h">${ROT_OC[di.oc]}</span><span class="s">${di.oc === 'atestado' ? 'Não conta como dívida' : 'Conta como dívida: −' + C.hm(di.esp)}</span>`;
     acao = `<a class="mini-btn sec" href="${lancarHref(di.data, v)}">Editar</a>`;
@@ -956,7 +1093,7 @@ function linhaDiaSimples(di, v) {
   } else if (di.falta) {
     corpo += `<span class="s neg" style="font-weight:600">Sem registro · −${C.hm(di.esp)}</span>`;
     acao = `<a class="mini-btn" href="${lancarHref(di.data, v)}">${ICON.mais}Lançar</a>`;
-  } else if (!di.fer.length) {
+  } else if (!di.fer.length && !di.per) {
     const pl = horariosDoDia(di.data);
     corpo += (di.futuro || di.ehHoje) && pl.tipo === 'agendado' ? `<span class="s ag">Agendado ${pl.e} – ${pl.s} · ${C.hm(pl.min)}</span>`
       : (di.futuro || di.ehHoje) && pl.tipo === 'folga' ? '<span class="s ag">Folga agendada</span>'
@@ -975,7 +1112,7 @@ function vistaSemanas(r, mesStr, ini, fim) {
     let trab = 0, esp = 0, faltas = 0, espTotal = 0;
     dias.forEach((di) => { espTotal += di.esp; if (di.conta) { trab += di.trab; esp += di.esp; } if (di.falta) faltas++; });
     // Pula pedaços de semana sem nada (ex.: só o domingo do dia 1).
-    if (!espTotal && !dias.some((d) => d.marcas.length || d.fer.length || d.oc)) continue;
+    if (!espTotal && !dias.some((d) => d.marcas.length || d.fer.length || d.oc || d.per)) continue;
     semanas.push({ espTotal, id: C.ymd(ws), a, b, dias, trab, esp, saldo: trab - esp, faltas, temHoje: dias.some((d) => d.ehHoje), futura: a > hojeStr() });
   }
   if (S.semAberta !== '__nenhuma' && (!S.semAberta || !semanas.some((s) => s.id === S.semAberta))) {
@@ -1066,6 +1203,7 @@ function vistaSaldo(r, mesStr) {
     if (!di) { cels += `<span class="cs fora num">${d.getDate()}</span>`; continue; }
     let cls = 'cs', sub = '', style = '';
     if (di.fer.length && !di.marcas.length) { cls += ' fer'; style = ` style="background:${corDe(di.fer[0].tipo)}"`; sub = 'feriado'; }
+    else if (di.per && !di.marcas.length) { cls += ' fer'; style = ` style="background:${TIPOS_PERIODO[di.per.tipo].cor}"`; sub = di.per.tipo === 'ferias' ? 'férias' : 'recesso'; }
     else if (di.oc) { cls += di.oc === 'atestado' ? ' abono' : ' neg'; sub = di.oc === 'atestado' ? 'abono' : di.oc === 'folga' ? 'folga' : 'falta'; }
     else if (di.falta) { cls += ' neg'; sub = '−' + Math.floor(di.esp / 60) + ':' + C.pad(di.esp % 60); }
     else if (di.conta && (di.marcas.length || di.esp)) { const s = di.trab - di.esp; cls += s >= 0 ? ' pos' : ' warn'; sub = (s >= 0 ? '+' : '−') + Math.floor(Math.abs(s) / 60) + ':' + C.pad(Math.abs(s) % 60); }
@@ -1567,6 +1705,7 @@ function render() {
   else if (S.rota === '/lancar') { html = telaMes() + folhaLancar(); aba = 'mes'; }
   else if (S.rota === '/simular') { html = telaSimular(); aba = 'simular'; }
   else if (S.rota === '/feriado') { html = telaCalendario() + folhaFeriado(); aba = 'calendario'; }
+  else if (S.rota === '/periodo') { html = telaCalendario() + folhaPeriodo(); aba = 'calendario'; }
   else if (S.rota === '/cadastro') { html = telaCadastro(); aba = 'cadastro'; }
   else html = telaInicio();
   if (aba !== 'inicio') html = faixaAtualizacao() + html;
@@ -1579,7 +1718,7 @@ function render() {
 let ultimaRota = '';
 window.addEventListener('hashchange', () => {
   lerRota();
-  const folhas = ['/feriado', '/lancar'];
+  const folhas = ['/feriado', '/lancar', '/periodo'];
   if (!folhas.includes(S.rota)) S.form = {};
   const mesmaTela = (S.rota === ultimaRota) || (folhas.includes(S.rota) || folhas.includes(ultimaRota));
   if (!mesmaTela) window.scrollTo(0, 0);
@@ -1594,9 +1733,10 @@ window.addEventListener('hashchange', () => {
 const fecharFolha = () => {
   if (S.rota === '/lancar' && S.q.volta === 'inicio') { location.hash = '#/'; return; }
   if (S.rota === '/lancar') { location.hash = linkMes((S.q.data || hojeStr()).slice(0, 7), S.q.v || 'semanas'); return; }
+  if (S.rota === '/periodo') { location.hash = '#/calendario?m=' + ((S.form && S.form.ini) || hojeStr()).slice(0, 7); return; }
   location.hash = '#/calendario?m=' + (S.q.data || hojeStr()).slice(0, 7);
 };
-document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && (S.rota === '/feriado' || S.rota === '/lancar')) fecharFolha(); });
+document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && (S.rota === '/feriado' || S.rota === '/lancar' || S.rota === '/periodo')) fecharFolha(); });
 document.addEventListener('click', async (ev) => {
   const el = ev.target.closest('[data-action]');
   if (!el) return;
@@ -1623,6 +1763,14 @@ document.addEventListener('click', async (ev) => {
     case 'sim-mes': { const [a, m] = SIM.mes.m.split('-').map(Number); SIM.mes.m = mesStrDe(new Date(a, m - 1 + Number(el.dataset.d), 1)); render(); break; }
     case 'sim-mes-h': SIM.mes.horasDia = C.hm(C.cargaDiaria(S.cfg) + Number(el.dataset.v)); render(); break;
     case 'sim-trat': SIM.mes.trat = el.dataset.t; render(); break;
+    case 'per-tipo': S.form.tipo = el.dataset.t; render(); break;
+    case 'per-abono': S.form.abonado = !S.form.abonado; render(); break;
+    case 'per-remover': {
+      const p = periodos().find((x) => x.id === S.q.id);
+      if (p) { await salvarPeriodo({ ...p, removido: true }); toast(`${TIPOS_PERIODO[p.tipo].nome} removid${p.tipo === 'ferias' ? 'as' : 'o'}.`); }
+      location.hash = '#/calendario?m=' + (p ? p.ini : hojeStr()).slice(0, 7);
+      break;
+    }
     case 'agendar-semana': {
       const hoje = hojeStr();
       const itens = SIM.semana.dias.filter((d) => !d.real && d.data >= hoje && (d.on || d.esp > 0)).map((d) => ({ data: d.data, on: d.on, e: d.e, s: d.s, i: d.i }));
@@ -1748,6 +1896,12 @@ document.addEventListener('input', (ev) => {
     definirTransporte(src, { on: ev.target.checked }).then(() => { toast(ev.target.checked ? `Saldo de ${nomeMes(src)} trazido para ${nomeMes(mesSeguinte(src))}.` : `Saldo de ${nomeMes(src)} não é mais trazido.`); render(); });
     return;
   }
+  if (f === 'per') {
+    S.form[ev.target.dataset.k] = ev.target.value;
+    const o = document.querySelector('[data-out="per-resumo"]');
+    if (o) o.innerHTML = resumoPeriodoTxt();
+    if (ev.target.dataset.k === 'ini') { const fim = document.querySelector('[data-field="per"][data-k="fim"]'); if (fim) fim.min = ev.target.value; }
+  }
   if (f === 'sim-manter') { SIM.manterSaida = ev.target.checked; atualizarSimRes(); }
   if (f === 'sim-m') { SIM.mes[ev.target.dataset.k] = ev.target.value; atualizarSimRes(); }
   if (f === 'sim-q') {
@@ -1779,6 +1933,7 @@ document.addEventListener('change', async (ev) => {
     else if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) { toast('Escolha a data de admissão no calendário.'); return; }
   }
   if (k === 'semanalPJ') v = Math.min(70, Math.max(1, Number(v) || 40));
+  if (k === 'feriasDiasAno') v = Math.min(60, Math.max(0, Number(v) || 0));
   if (k === 'entrada' && !/^\d{2}:\d{2}$/.test(v)) return;
   await salvarConfig({ [k]: v });
   if (k === 'entrada' || k === 'semanalPJ') render();
@@ -1790,6 +1945,18 @@ document.addEventListener('submit', async (ev) => {
   const tipo = form.dataset.form;
   if (!tipo) return;
   ev.preventDefault();
+  if (tipo === 'periodo') {
+    const F = S.form;
+    const erro = !/^\d{4}-\d{2}-\d{2}$/.test(F.ini) || !/^\d{4}-\d{2}-\d{2}$/.test(F.fim) ? 'Escolha as datas de início e fim.' : F.fim < F.ini ? 'O fim precisa ser igual ou depois do início.' : diasCorridos(F.ini, F.fim) > 366 ? 'Período longo demais (máximo 1 ano).' : '';
+    if (erro) { F.erro = erro; document.querySelector('[data-out="per-erro"]').textContent = erro; return; }
+    const id = S.q.id || uuid();
+    await salvarPeriodo({ id, tipo: F.tipo, ini: F.ini, fim: F.fim, nome: F.nome.trim(), abonado: !!F.abonado, removido: false });
+    const u = uteisDoPeriodo(F.ini, F.fim);
+    toast(`${TIPOS_PERIODO[F.tipo].nome} agendad${F.tipo === 'ferias' ? 'as' : 'o'}: ${C.brDate(F.ini)} a ${C.brDate(F.fim)} (${u.dias} dias úteis).`);
+    S.calSel = F.ini;
+    location.hash = '#/calendario?m=' + F.ini.slice(0, 7);
+    return;
+  }
   if (tipo === 'transp-ajuste') {
     if (!adminAtivo()) return;
     const v = parseSaldo(form.valor.value);
